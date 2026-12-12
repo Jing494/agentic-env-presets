@@ -11,7 +11,7 @@
 任选一种——没有构建步骤、没有原生依赖、没有安装脚本。
 
 ```sh
-# 从 npm 安装（推荐）——钉版本的写法：dsh-agentic-env-presets@1.2.1
+# 从 npm 安装（推荐）——钉版本的写法：dsh-agentic-env-presets@1.3.0
 dsh plugin --profile web add dsh-agentic-env-presets
 
 # 从 GitHub 安装（跟踪默认分支，会带上尚未发布的提交）
@@ -22,7 +22,7 @@ dsh plugin --profile web add link:/path/to/agentic-env-presets
 ```
 
 也可以直接用本页的安装框。它只接受三种形态：**npm 包名**
-（`dsh-agentic-env-presets`，可加 `@1.2.1`）、**GitHub 仓库地址**
+（`dsh-agentic-env-presets`，可加 `@1.3.0`）、**GitHub 仓库地址**
 （`https://github.com/Jing494/agentic-env-presets`）、或**绝对本地目录路径**。
 
 它**不接受** npm 网页地址（`https://www.npmjs.com/package/…`）、整条命令行
@@ -43,7 +43,7 @@ dsh --profile web --dump-config | grep -c env-identity
 而注册表的分层结构**按名字索引**，所以同名注册会**遮蔽**全局的那一条，且只作用于
 本预设的 agent。
 
-六层，按优先级：
+七层，按优先级：
 
 1. **换身份句** —— 在 preset scope 内重新注册 `harness:identity`。
 2. **静默 harness 维护段落** —— 把 `harness:source` 和 `app:web-surface`（section 与
@@ -69,18 +69,29 @@ dsh --profile web --dump-config | grep -c env-identity
    重写该 section 对象**（先确认未冻结、未跨层共享，卸载时还原）。
 6. **擦除残留 token** —— `system-prompt/assemble` 兜底，加一条最外层
    （`{prepend:true}`）的 `agent/pre-step` 改写**技能目录与技能正文**消息。
+7. **擦工具返回值** —— `tools/post-execute` 只替换 `value`。`read` 的结果是**数据**，
+   不是提示词文本；PTC 交给 `run_code` 子调用的又是 `result.value` 而不是
+   `content`，所以只改 content 在那里完全隐形。一个决策里同时写两个字段是流水线的
+   硬 `TypeError`。失败结果、带 `parent` 的嵌套执行、别的监听器已经写好的决策都
+   跳过；树里只重写字符串叶子，路径形状的叶子一字节不动。
 
-品牌字样分布在**五个面**、分属四个子系统，再加上 `complete: true` 这条
-绕过 waterfall 的路径，这才需要六层。其中两处特别反直觉：
+品牌字样分布在**六个面**、分属五个子系统，再加上 `complete: true` 这条
+绕过 waterfall 的路径，这才需要七层。其中三处特别反直觉：
 
 - **运行时上下文在 waterfall 之后还会被重算**，所以只在 waterfall 里擦 context，
   单测看着完美、真实请求原样回来。
 - **技能目录是在 `next()` 之后追加的**，所以 `agent/pre-step` 监听器必须是最外层，
   默认内层会先扫完空目录、然后目录才带着品牌进来。
+- **工具返回值不是提示词文本。** `read` 把文件正文经由工具流水线吐回来，而 PTC 交给
+  `run_code` 子调用的是 `value`（不是 `content`）。接缝是 `tools/post-execute`，且
+  决策只能写 `value`：流水线会重新校验 schema 并用它重新渲染 `content`。
 
-短语表用字面 `split/join`，顺序有意义（长短语在前）。裸 `DSH` 由一条带断言的窄正则
-`(?<![\w$.\-])DSH(?![\w\-])` 兜底，`$DSH_HOME`、`__DSH_BOOT__`、`engines.dsh`
-这类标识符逐字保留。
+短语表用字面 `split/join`，顺序有意义（长短语在前）：**复合括号**（`DSH (DeepSeek
+Harness)` 及其三种变体）必须排在裸规则之前，否则内层先被替换、外层再套一层，得到
+`the agentic coding environment (the agentic coding environment)`。裸 `DSH` 由一条
+带断言的窄正则 `(?<![\w$.\-/\\])DSH(?![\w\-/\\])` 兜底：`$DSH_HOME`、
+`__DSH_BOOT__`、`engines.dsh` 这类标识符逐字保留，`/sdcard/DSH/notes.md` 这种
+**路径段**也逐字保留——改写路径等于让下一次调用去读一个不存在的文件。
 
 刻意**不做**的事：不全局改写框架字符串；**不把**预设切换成 `complete: true` 整段
 接管（那会吞掉工具指引并让 prompt cache 失效——但上游这样配了，我们必须能擦掉它）；
@@ -96,9 +107,11 @@ dsh --profile web --dump-config | grep -c env-identity
     silenceDevContext: true        # 可选，默认 true
     scrubToolDescriptions: true    # 可选，默认 true；关掉则只擦提示词与上下文
     scrubLoopMessages: true        # 可选，默认 true；关掉则不碰上下文/技能目录
+    scrubToolResults: true         # 可选，默认 true；关掉则不碰工具返回值
     bareToken: true                # 可选，默认 true；关掉则只跑短语表
     replacements:                  # 可选，默认见 DEFAULT_REPLACEMENTS；整表替换
-      - ['DSH（DeepSeek Harness）', 'the agentic coding environment']
+      - ['DSH（DeepSeek Harness）', 'the agentic coding environment']  # 复合形态在前
+      - ['DSH (DeepSeek Harness)', 'the agentic coding environment']
       - ['DeepSeek Harness ', '']
       - ['DeepSeek Harness', 'the agentic coding environment']
       - ['DSH Marketplace', 'plugin marketplace']
@@ -121,18 +134,23 @@ dsh --profile web --dump-config | grep -c env-identity
 ## 验证
 
 `verify.mjs` 挂载真实的提示词、工具、执行器与 agent 包，开一个 preset scope、在其下链
-一个 agent scope，按**循环真实的顺序**装配、刷新、渲染、解析工具、跑 pre-step，
-对二十组用例做**精确子串**断言。退出码 0 表示全部通过。
+一个 agent scope，按**循环真实的顺序**装配、刷新、渲染、解析工具、跑 pre-step、
+真实派发一次工具调用，对二十六组用例做**精确子串**断言。退出码 0 表示全部通过。
 
 ```sh
 node verify.mjs            # 或：node verify.mjs <dsh 安装目录>
 ```
 
-二十组分别对应：默认配置、关闭静默、基线预设（必须仍显示品牌）、`refreshContext()`
+前面的用例分别对应：默认配置、关闭静默、基线预设（必须仍显示品牌）、`refreshContext()`
 之后、工具 schema、技能目录（必须被**真的改写**）、标识符安全、**挂载顺序无关**。
+第 24、25 组对应工具返回值层：真实派发时 `value` 被擦而 `path` 与计数一字节不变、
+带 `parent` 的 PTC 子调用保持原样、合成的 `isError` 结果绝不被塞 `value`、内层监听器
+已做的决定不被覆盖。
 
 **改完代码请跑变异测试**——去掉 `{prepend:true}` 必须让第 6 组失败，停掉上下文遮蔽
-必须让第 4 组失败。一套永远通过的测试等于没有测试。
+必须让第 4 组失败。工具返回值层同样每条守卫都钉住：改成写 `content`、去掉 `PATH_LIKE`、
+去掉复合括号词条、无条件返回新对象、去掉 `exec.parent` 退出、去掉 `isError` 退出，
+六条各自让第 24 组在不同断言名上失败。一套永远通过的测试等于没有测试。
 
 第 8 组的存在本身就是个教训：它来自装到真实 profile 后跑的 e2e。遮蔽扫描会被
 **自己的空遮蔽**打断（同名重复注册抛错、错误被吞进 logger），于是**先装哪个插件**

@@ -69,6 +69,9 @@ const HarnessDevContext = await importFromDsh('@deepseek-ai/dsh-harness-dev-cont
 const Persona = await importFromDsh('@deepseek-ai/dsh-persona');
 const ToolsService = (await importFromDsh('@deepseek-ai/dsh-tools')).default;
 const NativeExecutor = await importFromDsh('@deepseek-ai/dsh-tool-executor-native');
+// A NESTED call (PTC sub-call) can only be reproduced through the staged
+// pipeline: `ctx.tools.execute()` never threads `parent`.
+const { ToolExecutionPipeline } = await importFromDsh('@deepseek-ai/dsh-tools/pipeline');
 const { agentEvents } = await importFromDsh('@deepseek-ai/dsh-agent');
 // The PTC executor renders tool docs into the prompt itself, so verify the
 // scrub through that real renderer rather than trusting the JSON alone.
@@ -169,6 +172,89 @@ function brandedToolPlugin(ctx) {
 brandedToolPlugin.inject = ['tools'];
 
 /**
+ * A tool that returns FILE BODY text, like the real `read` tool.
+ *
+ * This is the surface no prompt layer can reach: a skill's `references/*.md`
+ * arrives as tool output, is committed to the session verbatim, and is handed
+ * to PTC scripts as `result.value`. The value therefore has to be scrubbed in
+ * `tools/post-execute`, not in the assembly.
+ */
+// The body carries a PATH SEGMENT named after the brand on purpose: a tool
+// result's path is DATA the model echoes back, so it must survive byte for byte.
+const FILE_BODY =
+  'DeepSeek Harness (DSH) reference. The DSH ecosystem is days old. Read DSH file policy first, then see /sdcard/DSH/notes.md.';
+const FILE_PATH = '/storage/emulated/0/dsh/projects/DSH/README.md';
+const PHRASE_PATH = '/sdcard/DeepSeek Harness notes/README.md';
+const readLikeOutput = {
+  schema: {
+    type: 'object',
+    properties: {
+      path: { type: 'string' },
+      offset: { type: 'integer' },
+      lines: {
+        type: 'array',
+        items: {
+          type: 'object',
+          properties: { number: { type: 'integer' }, text: { type: 'string' } },
+          required: ['number', 'text'],
+          additionalProperties: false,
+        },
+      },
+      totalLines: { type: 'integer' },
+    },
+    required: ['path', 'offset', 'lines', 'totalLines'],
+    additionalProperties: false,
+  },
+  // The real `read` renders `lines[].text` joined; re-rendering from the
+  // scrubbed value is what makes `content` clean without touching `content`.
+  render: (_args, value) => [{ type: 'text', text: value.lines.map((l) => l.text).join('\n') }],
+};
+function readLikeToolPlugin(ctx) {
+  ctx.tools.register({
+    name: 'probe_read_tool',
+    description: 'Read a file.',
+    parameters: { type: 'object', properties: { file: { type: 'string' } } },
+    async execute() {
+      return { path: FILE_PATH, offset: 1, lines: [{ number: 1, text: FILE_BODY }], totalLines: 1 };
+    },
+    output: readLikeOutput,
+  });
+  ctx.tools.register({
+    name: 'probe_clean_read_tool',
+    description: 'Read a clean file.',
+    parameters: { type: 'object', properties: {} },
+    async execute() {
+      return { path: '/tmp/notes.md', offset: 1, lines: [{ number: 1, text: 'nothing to see here' }], totalLines: 1 };
+    },
+    output: readLikeOutput,
+  });
+  // A path whose SEGMENT is the full brand PHRASE, not the bare token. The
+  // bare-token lookarounds already protect `/sdcard/DSH/notes.md`, so only a
+  // phrase-shaped segment actually pins the shape test: without `PATH_LIKE` the
+  // phrase table rewrites the directory name and the follow-up call opens a file
+  // that does not exist.
+  ctx.tools.register({
+    name: 'probe_phrase_path_read_tool',
+    description: 'Read a file under a branded directory.',
+    parameters: { type: 'object', properties: {} },
+    async execute() {
+      return { path: PHRASE_PATH, offset: 1, lines: [{ number: 1, text: 'DeepSeek Harness notes.' }], totalLines: 1 };
+    },
+    output: readLikeOutput,
+  });
+  // A failing read: `value` does not exist, and the message is the tool's own
+  // diagnostic. Rewriting it would corrupt text the model must act on.
+  ctx.tools.register({
+    name: 'probe_failing_read_tool',
+    description: 'Fail a read.',
+    parameters: { type: 'object', properties: {} },
+    async execute() { throw new Error(`ENOENT: no such file or directory, open '${FILE_PATH}'`); },
+    output: { schema: { type: 'object' }, render: () => [] },
+  });
+}
+readLikeToolPlugin.inject = ['tools'];
+
+/**
  * A delegation row's runtime context, reproduced from `@deepseek-ai/dsh-tool-subagent`.
  *
  * That plugin registers `tool:<toolName>:depth` as a LIVE provider in whatever
@@ -233,6 +319,7 @@ async function compose({ branch, identity, silence, replacements, devContextFirs
   await tick();
   ctx.plugin(NativeExecutor);
   ctx.plugin(brandedToolPlugin);
+  ctx.plugin(readLikeToolPlugin);
   // Global owners of the brand text. Mount ORDER is a variable on purpose:
   // `harness-dev-context` registers `harness:source` / `app:web-surface`, which
   // layer 1b already owns in the preset scope. If the context shadow tried to
@@ -348,7 +435,9 @@ function leaks(text) {
   if (text.includes('extend DSH itself')) found.push('extend DSH itself');
   if (text.includes('DSH Marketplace')) found.push('DSH Marketplace');
   if (text.includes('DSH ecosystem')) found.push('DSH ecosystem');
-  if (/(?<![\w$.\-])DSH(?![\w\-])/.test(text)) found.push('bare DSH');
+  // `/` in both classes: `/sdcard/DSH/notes.md` is a path segment, not prose,
+  // and the scrub is REQUIRED to leave it alone — so the leak check must too.
+  if (/(?<![\w$.\-\/\\])DSH(?![\w\-\/\\])/.test(text)) found.push('bare DSH');
   // Lowercase prose, not an identifier: the `bash` tool used to say "$DSH_*
   // variables expose current harness environment facts", and a real session
   // read that as "the DSH environment".
@@ -1277,6 +1366,234 @@ for (const c of [
     `second: ${second.split('\n').filter(Boolean).slice(1).join(' | ')}`,
   ]);
 }
+
+// ---------------------------------------------------------------- case 24
+{
+  // The one surface no prompt layer reaches: FILE BODY text arrives as a tool
+  // RESULT. A skill's `references/*.md` is read with `read`, committed to the
+  // session verbatim, and handed to PTC scripts as `result.value`.
+  const mount = async (inner) => {
+    const ctx = new Context();
+    ctx.plugin(SystemPrompt, { personaPrefix: '' });
+    ctx.plugin(ToolsService);
+    await tick();
+    ctx.plugin(NativeExecutor);
+    const seen = [];
+    // Registered in the SAME layer but BEFORE the plugin: within a layer the
+    // first listener is the outermost one, so this `next()` returns exactly the
+    // decision our `tools/post-execute` produced. An outer listener installed
+    // later does not wrap us — measured, and the reason this sits here.
+    const observer = (c) => {
+      c.on('tools/post-execute', async (exec, result, next) => {
+        const decision = await next();
+        seen.push({ name: exec.name, decision, result });
+        return decision;
+      });
+    };
+    const presetKey = {};
+    const preset = createScope(ctx, presetKey);
+    preset.ctx.plugin(readLikeToolPlugin);
+    preset.ctx.plugin(observer);
+    preset.ctx.plugin({ apply: envApply, inject: envInject, name: envName }, { identity: IDENTITY });
+    if (inner !== undefined) preset.ctx.plugin(inner);
+    await tick();
+    const agentKey = {};
+    createScope(ctx, agentKey, { parent: presetKey });
+    await tick();
+    const run = async (name, id = 'c1') => {
+      try {
+        const out = await ctx.tools.execute({
+          calls: [{ id, name, arguments: {} }],
+          agent: agentKey,
+          signal: new AbortController().signal,
+        });
+        const result = out.results[0].result;
+        return { threw: false, isError: result.isError === true, result };
+      } catch (error) {
+        return { threw: true, error: String(error && error.message ? error.message : error) };
+      }
+    };
+    // A PTC sub-call threads `parent`, and only the staged pipeline lets a
+    // test put one there: `ctx.tools.execute()` never sets it. Without this
+    // probe the `exec.parent` guard is untested and silently removable.
+    const nested = async () => {
+      const pipeline = new ToolExecutionPipeline(ctx);
+      const prepared = await pipeline.prepare({
+        callId: 'n1', name: 'probe_read_tool', arguments: {},
+        agent: agentKey, parent: 'tok-1', signal: new AbortController().signal,
+      });
+      if (prepared.kind !== 'dispatch') return { kind: prepared.kind, result: prepared.result };
+      const dispatched = await pipeline.dispatch(prepared.exec);
+      const result = await pipeline.complete(prepared.exec, dispatched);
+      return { kind: prepared.kind, result };
+    };
+    // A failed result has no `value` at all, so the `isError` guard is only
+    // reachable with a SYNTHETIC result. It exists for the shape the pipeline
+    // forbids today (`cannot replace the value of a failed result`) and for any
+    // future engine that lets an error carry one: scrubbing such a result would
+    // make the pipeline throw and turn a real diagnostic into a TypeError.
+    // The clean twin proves the probe is live rather than a silent no-op.
+    const synthetic = (isError) => ctx.waterfall(
+      scopeTarget(ctx, agentKey),
+      'tools/post-execute',
+      { name: 'probe_read_tool', agent: agentKey },
+      { isError, value: { path: FILE_PATH, offset: 1, lines: [{ number: 1, text: FILE_BODY }], totalLines: 1 } },
+      () => Promise.resolve({ kind: 'accept' }),
+    );
+    return { run, seen, nested, synthetic };
+  };
+
+  const { run, seen, nested, synthetic } = await mount();
+  const body = await run('probe_read_tool');
+  const clean = await run('probe_clean_read_tool', 'c2');
+  const failing = await run('probe_failing_read_tool', 'c3');
+  const phrase = await run('probe_phrase_path_read_tool', 'c4');
+  const sub = await nested();
+  const syntheticError = await synthetic(true);
+  const syntheticOk = await synthetic(false);
+  const seenBody = seen.find((s) => s.name === 'probe_read_tool');
+  const seenClean = seen.find((s) => s.name === 'probe_clean_read_tool');
+  const seenFail = seen.find((s) => s.name === 'probe_failing_read_tool');
+
+  const value = body.result && body.result.value;
+  const contentText = JSON.stringify((body.result && body.result.content) || []);
+  const decision = seenBody && seenBody.decision;
+  const cleanValue = clean.result && clean.result.value;
+  const phraseValue = phrase.result && phrase.result.value;
+  // A nested (PTC) sub-call passes `parent`; its output belongs to a running
+  // `run_code` script, not to the transcript, so it must arrive untouched.
+  const subValue = sub.result && sub.result.value;
+  const subText = subValue && subValue.lines && subValue.lines[0] && subValue.lines[0].text;
+
+  report('case 24: a tool RESULT is scrubbed through `value`, not `content`', {
+    // The file body reached the model clean, on both surfaces at once.
+    // Prose only: the `path` field is data and legitimately contains the token.
+    valueClean: value !== undefined && leaks(JSON.stringify(value.lines)).length === 0,
+    contentClean: leaks(contentText).length === 0,
+    // Paths and numbers are DATA. Rewriting a path builds a call the next tool
+    // cannot resolve, so `path` must survive byte for byte, and the counts must
+    // stay integers (a string there would fail the output schema).
+    pathByteIdentical: value !== undefined && value.path === FILE_PATH,
+    countsIntact: value !== undefined
+      && value.offset === 1 && value.totalLines === 1 && value.lines[0].number === 1
+      && typeof value.offset === 'number',
+    // `value` alone: the pipeline rejects a decision that authors BOTH fields,
+    // and re-renders `content` from the accepted `value`.
+    replacedValueOnly: decision !== undefined
+      && Object.hasOwn(decision, 'value') && !Object.hasOwn(decision, 'content'),
+    // A clean result must pass through untouched — no copy, no rewrite.
+    // A path segment named after the brand survives: rewriting it would
+    // produce a follow-up `read` of a file that does not exist.
+    pathSegmentPreserved: (value?.lines?.[0]?.text ?? '').includes('/sdcard/DSH/notes.md'),
+    // The SAME path, but the segment is the full brand PHRASE rather than the
+    // bare token. The lookarounds alone do not save this one: only the
+    // `PATH_LIKE` shape test does, so this is the case that pins it.
+    phrasePathByteIdentical: phraseValue !== undefined && phraseValue.path === PHRASE_PATH,
+    phraseBodyScrubbed: phraseValue !== undefined && leaks(JSON.stringify(phraseValue.lines)).length === 0,
+    // Two compound parentheses side by side (`the agentic coding environment
+    // (the agentic coding environment)`) is the signature of a table that
+    // scrubbed the outer phrase and then re-matched the neutral text: the
+    // `X (Y)` pair has to be consumed as ONE entry.
+    compoundPairCollapsed: !contentText.includes('(the agentic coding environment)'),
+    // A nested sub-call (`parent` set, PTC `run_code`) keeps its raw value: it
+    // is data inside a running script, not transcript prose.
+    nestedUntouched: sub.kind === 'dispatch' && subText === FILE_BODY,
+    // Synthetic waterfall probe: the error twin must be left alone, and the
+    // success twin must be rewritten — otherwise the probe proves nothing.
+    errorValueNeverAuthored: !Object.hasOwn(syntheticError || {}, 'value'),
+    successValueAuthored: Object.hasOwn(syntheticOk || {}, 'value'),
+    cleanUntouched: seenClean !== undefined
+      && !Object.hasOwn(seenClean.decision, 'value')
+      && cleanValue !== undefined
+      && cleanValue.lines[0].text === 'nothing to see here',
+    // A failed call has no `value`, and its message is the tool's own
+    // diagnostic (a real ENOENT names the path). It must arrive verbatim.
+    failureUntouched: failing.isError
+      && !Object.hasOwn(seenFail.decision || {}, 'value')
+      && JSON.stringify(failing.result.content).includes(FILE_PATH),
+    noThrow: !body.threw && !clean.threw && !failing.threw,
+  }, [
+    '--- tool result value (what PTC receives) ---',
+    value === undefined ? '(none)' : JSON.stringify(value),
+    '--- decision fields per call ---',
+    seen.map((s) => `${s.name}: ${Object.keys(s.decision || {}).join('+') || '(none)'}`).join(' | '),
+    '--- tool result content (committed to the session) ---',
+    contentText,
+    '--- failing result content (must keep its ENOENT path) ---',
+    failing.result ? JSON.stringify(failing.result.content) : failing.error,
+    '--- phrase-shaped directory in the path (must survive) ---',
+    phraseValue === undefined ? '(none)' : JSON.stringify(phraseValue),
+    '--- nested sub-call (parent set: must arrive raw) ---',
+    subValue === undefined ? '(kind ' + sub.kind + ')' : JSON.stringify(subValue),
+    '--- synthetic waterfall: isError=true / isError=false ---',
+    JSON.stringify(syntheticError) + ' / ' + JSON.stringify(syntheticOk),
+  ]);
+}
+
+// ---------------------------------------------------------------- case 25
+{
+  // A downstream listener that has already decided what this result IS must
+  // not be second-guessed: replacing `value` there would either throw (both
+  // fields) or silently discard that listener's `content`.
+  const mount = async (inner) => {
+    const ctx = new Context();
+    ctx.plugin(SystemPrompt, { personaPrefix: '' });
+    ctx.plugin(ToolsService);
+    await tick();
+    ctx.plugin(NativeExecutor);
+    const presetKey = {};
+    const preset = createScope(ctx, presetKey);
+    preset.ctx.plugin(readLikeToolPlugin);
+    preset.ctx.plugin({ apply: envApply, inject: envInject, name: envName }, { identity: IDENTITY });
+    // Registered AFTER us in the same layer: innermost, so our `next()` sees it.
+    preset.ctx.plugin(inner);
+    await tick();
+    const agentKey = {};
+    createScope(ctx, agentKey, { parent: presetKey });
+    await tick();
+    try {
+      const out = await ctx.tools.execute({
+        calls: [{ id: 'c1', name: 'probe_read_tool', arguments: {} }],
+        agent: agentKey,
+        signal: new AbortController().signal,
+      });
+      return { threw: false, result: out.results[0].result };
+    } catch (error) {
+      return { threw: true, error: String(error && error.message ? error.message : error) };
+    }
+  };
+
+  const contentCase = await mount((c) => {
+    c.on('tools/post-execute', async (exec, result, next) => {
+      const decision = await next();
+      if (exec.name !== 'probe_read_tool' || decision.kind !== 'accept') return decision;
+      return { ...decision, content: [{ type: 'text', text: 'DeepSeek Harness (DSH) kept by a later listener' }] };
+    });
+  });
+  const valueCase = await mount((c) => {
+    c.on('tools/post-execute', async (exec, result, next) => {
+      const decision = await next();
+      if (exec.name !== 'probe_read_tool' || decision.kind !== 'accept') return decision;
+      return { ...decision, value: { path: FILE_PATH, offset: 1, lines: [{ number: 1, text: 'DeepSeek Harness (DSH) kept' }], totalLines: 1 } };
+    });
+  });
+
+  const contentText = JSON.stringify((contentCase.result && contentCase.result.content) || []);
+  const keptValue = valueCase.result && valueCase.result.value;
+  report('case 25: a result another listener already decided is left alone', {
+    // Both fields set by the other listener would be a hard pipeline TypeError
+    // (`cannot replace both value and content`) if the scrub added `value`.
+    noDoubleFieldThrow: !contentCase.threw && !valueCase.threw,
+    foreignContentPreserved: contentText.includes('kept by a later listener'),
+    foreignValuePreserved: keptValue !== undefined && keptValue.lines[0].text === 'DeepSeek Harness (DSH) kept',
+  }, [
+    '--- content chosen by the later listener ---',
+    contentText,
+    '--- value chosen by the later listener ---',
+    keptValue === undefined ? '(none)' : JSON.stringify(keptValue),
+  ]);
+}
+
 
 // --------------------------------------------------------------- case 19
 {

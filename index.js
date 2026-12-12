@@ -88,8 +88,15 @@ const NEUTRAL = 'the agentic coding environment';
  * the guarded bare-token rule at the end, which excludes identifier contexts.
  */
 const DEFAULT_REPLACEMENTS = [
+  // The brand introduced by its own parenthetical, in EITHER order and in both
+  // width conventions. These must come first: the plain `DeepSeek Harness`
+  // and `DSH` rules below would otherwise rewrite the two halves of the same
+  // phrase independently and leave "the agentic coding environment (the
+  // agentic coding environment)" behind — a real session read exactly that.
   ['DSH（DeepSeek Harness）', NEUTRAL],
   ['DSH (DeepSeek Harness)', NEUTRAL],
+  ['DeepSeek Harness（DSH）', NEUTRAL],
+  ['DeepSeek Harness (DSH)', NEUTRAL],
   // The brand used as an ADJECTIVE ("the DeepSeek Harness implementation
   // checkout") reads as a doubled article if it becomes "the the agentic
   // coding environment …", so it collapses to nothing — but only when what
@@ -147,10 +154,15 @@ const DEFAULT_REPLACEMENTS = [
  * `__DSH_BOOT__`, `engines.dsh`, `@deepseek-ai/dsh-tool-bash`, `DSH-1234` and
  * `myDSHThing` all fail one of the three assertions and are left alone.
  *
+ * The `/` in both classes keeps PATH SEGMENTS intact as well: a tool result
+ * that says `/sdcard/DSH/notes.md` must come back byte for byte, because the
+ * model passes that string straight back to `read` and a rewritten segment is
+ * a file that does not exist. A path is data; only prose is rewritten.
+ *
  * This regex is deliberately narrow (one token, fixed lookarounds, no
  * backtracking risk) rather than a general "replace the brand" expression.
  */
-const BARE_BRAND = /(?<![\w$.\-])DSH(?![\w\-])/g;
+const BARE_BRAND = /(?<![\w$.\-\/\\])DSH(?![\w\-\/\\])/g;
 
 /** Collapse the "the the" artefacts a space-suffix removal can leave behind. */
 const DOUBLED_ARTICLE = /\b([Tt]he) \1\b/g;
@@ -234,6 +246,64 @@ function scrubText(text, replacements, bareToken) {
     });
   }
   return out.replace(DOUBLED_ARTICLE, '$1');
+}
+
+/**
+ * A filesystem path, URL, or bare package spec.
+ *
+ * Tool results carry paths as DATA (`read.path`, `glob.paths[]`, `grep.matches[].path`),
+ * and the model passes them straight back as arguments. A file or directory that
+ * happens to be named `DSH` must not come back as "the agentic coding environment":
+ * that would break the follow-up call, not merely read oddly. Prose almost always
+ * contains a space, is far longer, and rarely survives the shape test below, so the
+ * check is both cheap and conservative.
+ */
+const PATH_LIKE = /^(?:[~.]?\/|https?:\/\/|file:\/\/|[A-Za-z]:[\\/]|[A-Za-z0-9_.@+\-]+(?:[\\/][A-Za-z0-9_.@+\-]+)+$)/;
+
+/**
+ * Rewrite every STRING leaf of one tool result value.
+ *
+ * Only string leaves are touched: numbers, booleans, `null` and object keys are
+ * identity, not prose (`path`, `lineNumber`, `totalLines`, `offset`). A branch
+ * with no changed leaf is returned as the SAME object, so a clean result costs
+ * no allocation and — more importantly — the caller can tell "changed" from
+ * "unchanged" by identity instead of re-serialising the whole tree.
+ *
+ * The input is a `deepFreeze`d snapshot owned by the tool pipeline, so every
+ * rewritten level is built as a new value rather than mutated in place. That
+ * also keeps the schema contract: a plain object of the same entries is exactly
+ * what `validateJsonSchemaValue()` accepted before the rewrite.
+ *
+ * @param {unknown} value - one lossless JSON value.
+ * @param {Array<[string, string]>} replacements - literal [from, to] pairs.
+ * @param {boolean} bareToken - whether the guarded bare-token rule also runs.
+ * @returns {unknown} the same value, or a copy with its strings rewritten.
+ */
+function scrubValue(value, replacements, bareToken) {
+  if (typeof value === 'string') {
+    // A path is returned byte for byte: scrubbing it would generate a follow-up
+    // call the filesystem cannot resolve.
+    if (PATH_LIKE.test(value)) return value;
+    return scrubText(value, replacements, bareToken);
+  }
+  if (Array.isArray(value)) {
+    let changed = false;
+    const items = value.map((item) => {
+      const next = scrubValue(item, replacements, bareToken);
+      if (next !== item) changed = true;
+      return next;
+    });
+    return changed ? items : value;
+  }
+  if (value === null || typeof value !== 'object') return value;
+  let changed = false;
+  const copy = {};
+  for (const [key, child] of Object.entries(value)) {
+    const next = scrubValue(child, replacements, bareToken);
+    if (next !== child) changed = true;
+    copy[key] = next;
+  }
+  return changed ? copy : value;
 }
 
 /** Normalize and validate the configured phrase table. */
@@ -969,6 +1039,7 @@ function apply(ctx, config = {}) {
   const silenceDevContext = flag(config.silenceDevContext, true);
   const scrubToolDescriptions = flag(config.scrubToolDescriptions, true);
   const scrubLoopMessages = flag(config.scrubLoopMessages, true);
+  const scrubToolResults = flag(config.scrubToolResults, true);
   const bareToken = flag(config.bareToken, true);
 
   if (typeof identity !== 'string' || identity.trim().length === 0) {
@@ -1177,10 +1248,66 @@ function apply(ctx, config = {}) {
     ctx.effect(() => ctx.on('agent/pre-step', onPreStep, { prepend: true }), 'env-identity.pre-step()');
   }
 
-  // 5. Last resort: scrub whatever the four layers above did not own.
+  // 5. Last resort: scrub whatever the layers above did not own.
   const onAssemble = async (_assembly, _context, next) =>
     scrubAssembly(await next(), state.replacements, state.bareToken);
   ctx.effect(() => ctx.on('system-prompt/assemble', onAssemble), 'env-identity.scrub()');
+
+  // 6. Tool RESULT text. This is the last surface with prose the model reads
+  //    verbatim: the `read` tool streams file bodies back, so a skill or doc
+  //    file that discusses the brand arrives as data no prompt layer can see.
+  //
+  //    The decision replaces `value` ONLY, never `content`.
+  //      - the pipeline rejects a decision that replaces BOTH
+  //        (`cannot replace both value and content`);
+  //      - `value` is re-validated against `tool.output.schema` and re-rendered
+  //        by `tool.output.render()`, so `content` is derived from the clean
+  //        value instead of being patched separately;
+  //      - PTC hands a sub-call `result.value` (not `content`), so a
+  //        content-only rewrite would be invisible to `run_code` scripts.
+  //    A FAILED result has no `value` to replace (`cannot replace the value of
+  //    a failed result`), and its error text is the tool's own diagnostic —
+  //    rewriting it would corrupt a message the model must act on. Both skipped.
+  //
+  //    Only a registry-visible direct call is touched: a nested execution has a
+  //    `parent`, and rewriting sub-call output would change what a running
+  //    `run_code` script receives mid-flight.
+  if (scrubToolResults) {
+    const onPostExecute = async (exec, result, next) => {
+      // Settle the inner listeners first, so their decision is what gets
+      // inspected: a waterfall makes the FIRST-registered listener outermost,
+      // hence `next()` here is everything mounted after this row. Whatever it
+      // already chose is respected below, never overwritten.
+      const decision = await next();
+      try {
+        if (decision?.kind !== 'accept') return decision;
+        // Never author both fields: the pipeline throws and the value path
+        // alone already re-renders `content`.
+        if (Object.hasOwn(decision, 'content') || Object.hasOwn(decision, 'value')) return decision;
+        if (result?.isError === true || result?.value === undefined) return decision;
+        if (exec?.parent !== undefined) return decision;
+        // The tool must be the one the registry resolves for this dispatch;
+        // otherwise re-rendering the value would run against a different
+        // output contract than the one that produced it.
+        const tools = ctx.get('tools');
+        if (tools === undefined) return decision;
+        const tool = tools.executable?.(exec.name, exec.agent, exec.toolSet)
+          ?? tools.get?.(exec.name, exec.agent);
+        if (tool === undefined) return decision;
+        const value = scrubValue(result.value, state.replacements, state.bareToken);
+        // Identity, not deep equality: `scrubValue()` returns the original
+        // branch whenever nothing under it changed.
+        if (value === result.value) return decision;
+        return { ...decision, value };
+      } catch (error) {
+        // A cosmetic rewrite must never fail a tool call: any unexpected shape
+        // falls back to the downstream decision untouched.
+        ctx.logger?.warn?.(`env-identity: tool result scrub skipped: ${String(error)}`);
+        return decision;
+      }
+    };
+    ctx.effect(() => ctx.on('tools/post-execute', onPostExecute), 'env-identity.post-execute()');
+  }
 }
 
 const name = 'env-identity';
@@ -1199,4 +1326,5 @@ export {
   scrubAssembly,
   scrubSchemaDocs,
   scrubText,
+  scrubValue,
 };

@@ -17,7 +17,7 @@ extra row, `env-identity`.
 "Model-facing" is wider than the system prompt: it also covers the **runtime
 context snapshot**, **tool schema descriptions**, and the **skill catalog
 message** injected every step. Those four kinds of text belong to four
-different subsystems, which is why the plugin has five layers instead of one —
+different subsystems, which is why the plugin has seven layers instead of one —
 see [How the trick works](#how-the-trick-works).
 
 ## Install
@@ -34,7 +34,7 @@ The Web GUI's plugin manager installs the same three things through one text box
 | Paste this | Installs | Resolves as |
 |---|---|---|
 | `dsh-agentic-env-presets` | latest from npm | registry |
-| `dsh-agentic-env-presets@1.2.1` | that exact npm version | registry |
+| `dsh-agentic-env-presets@1.3.0` | that exact npm version | registry |
 | `https://github.com/Jing494/agentic-env-presets` | GitHub default branch | git |
 | `github:Jing494/agentic-env-presets` | GitHub default branch | git |
 | `/absolute/path/to/agentic-env-presets` | a local checkout | path |
@@ -63,7 +63,7 @@ dsh plugin --profile web add dsh-agentic-env-presets
 Pinned to an exact version, if you would rather control when it moves:
 
 ```sh
-dsh plugin --profile web add dsh-agentic-env-presets@1.2.1
+dsh plugin --profile web add dsh-agentic-env-presets@1.3.0
 ```
 
 ### From GitHub
@@ -126,8 +126,8 @@ it until they restart.
 |---|---|
 | [`presets-standard.patch.yml`](presets-standard.patch.yml) | Standard clone, preset id `standard-env`, Loader row `preset-standard-env` |
 | [`presets-ptc.patch.yml`](presets-ptc.patch.yml) | PTC clone (`run_code`-only executor, workflow / plugin-market tools disabled), preset id `ptc-env` |
-| [`index.js`](index.js) | The `env-identity` rewriter plugin (five layers, config-driven phrase table and three switches) |
-| [`verify.mjs`](verify.mjs) | Reproducible 20-case verification against the real shipped plugins, plus mutation-test instructions |
+| [`index.js`](index.js) | The `env-identity` rewriter plugin (seven layers, config-driven phrase table and four switches) |
+| [`verify.mjs`](verify.mjs) | Reproducible 26-case verification against the real shipped plugins, plus mutation-test instructions |
 | [`probe-restrict.mjs`](probe-restrict.mjs) | Proves a tool shadow does **not** bypass a subagent's `tools.restrict()` |
 | [`probe-robust.mjs`](probe-robust.mjs) | Proves missing services/fields degrade to a no-op instead of throwing (with a control case) |
 | [`gen-presets.mjs`](gen-presets.mjs) | Regenerates both patches from the shipped files (fidelity check/upgrade tool) |
@@ -165,7 +165,7 @@ The empty shadows still exist as assembly entries, but `renderPrompt` drops
 empty sections and empty contexts disappear from the joined snapshot. The
 global owner stays mounted for every other preset.
 
-### Brand text lives in **five** places, not one
+### Brand text lives in **six** places, not one
 
 This was 1.1.1's core blind spot: it covered only the two prompt sections, so a
 real session still introduced itself with the brand name.
@@ -176,6 +176,7 @@ real session still introduced itself with the brand name.
 | Runtime-context entries | each owner; **re-resolved after assembly** | delegating wrapper in the **agent's** layer; in-place `text` for this preset's own |
 | Tool schema descriptions | `dsh-tools` | same-name `tools.register()`, forwarding the executables |
 | Loop-injected user messages (skill catalog) | `dsh-tool-skill` and friends | `agent/pre-step`, and it **must** be `{prepend:true}` |
+| Tool **results** (file bodies) | `dsh-tools` pipeline | `tools\/post-execute`, replacing `value` only |
 | Everything left over | anyone | `system-prompt/assemble` waterfall |
 
 Two of these are counter-intuitive enough to spell out:
@@ -191,11 +192,18 @@ Two of these are counter-intuitive enough to spell out:
   registration has already finished scanning an empty decision by the time the
   catalog — brand text and all — is appended. `verify.mjs` pins this with a
   dedicated case.
+- **A tool result is not prose in a prompt.** `read` streams a file body back, so
+  a skill or doc file that *discusses* the harness reaches the model as data no
+  prompt layer can see — and PTC hands a sub-call `result.value`, not `content`.
+  The seam is `tools/post-execute`, and the decision must replace `value`
+  **alone**: the pipeline rejects a decision that authors both fields
+  (`cannot replace both value and content`), and the value path re-validates the
+  schema and re-renders `content` from it.
 
 ## What the plugin does (`index.js`)
 
 It is a plain Cordis function plugin (`name`, `inject`, `apply`) with no
-runtime dependencies, mounted as one row inside each preset. Five layers:
+runtime dependencies, mounted as one row inside each preset. Seven layers:
 
 1. **Replace the identity.** Register `harness:identity` in the preset scope
    with `config.identity`. Same name ⇒ the global one is replaced, not
@@ -240,14 +248,30 @@ runtime dependencies, mounted as one row inside each preset. Five layers:
    listener as a last resort, plus an outermost `agent/pre-step` listener that
    rewrites the injected **skill catalog and skill bodies** (`skill-catalog`,
    `skill-invocation`, …) while excluding the caller's own messages by id.
+7. **Scrub tool results.** A `tools/post-execute` listener replaces only
+   `value`, and only when the scrubbed tree is a different object. It skips a
+   failed result (no `value` to replace, and the message is the tool's own
+   diagnostic), a nested `parent` execution (that would change what a running
+   `run_code` script receives mid-flight), and any decision that already
+   carries `value` or `content` from an inner listener. Within the tree it
+   rewrites **string leaves only**: `read.lines[].text` is prose, `read.path`,
+   `offset` and every number are data. A leaf that *looks like* a path
+   (`/sdcard/DSH/notes.md`, `@deepseek-ai/dsh-tool-bash`) is left byte for
+   byte — rewriting a path builds a follow-up call the filesystem cannot
+   resolve.
 
-Layer 6's phrase table is literal `split/join` and **order matters** (longest
-first): the space-suffixed `DeepSeek Harness ` pair runs before the bare one, so
-"the DeepSeek Harness implementation checkout" becomes "the implementation
-checkout" instead of "the the …".
+The phrase table is literal `split/join` and **order matters** (longest first):
+the space-suffixed `DeepSeek Harness ` pair runs before the bare one, so "the
+DeepSeek Harness implementation checkout" becomes "the implementation checkout"
+instead of "the the …". The same ordering rule fixes the **compound
+parenthetical**: `DSH (DeepSeek Harness)` and its three variants must run
+**before** the bare rules, or the inner phrase is replaced first and the outer
+one then wraps the result — `the agentic coding environment (the agentic coding
+environment)` is exactly what one shipped skill description produced.
 
-A bare `DSH` left in prose is caught by a **narrow regex with three
-assertions**, `(?<![\w$.\-])DSH(?![\w\-])`. That reverses 1.1.1's "never
+A bare `DSH` left in prose is caught by a **narrow regex with guarded
+lookarounds**, `(?<![\w$.\-\/\\])DSH(?![\w\-\/\\])` — the `/` and `\` keep
+path *segments* intact too, not just identifiers. That reverses 1.1.1's "never
 regex" rule, because a pure phrase table always lags whatever a plugin author
 writes next. A substitution at the head of a sentence is capitalised
 (`DSH rules apply` becomes `The … rules apply`), while **CJK context gets no
@@ -279,9 +303,11 @@ identifiers.
     silenceDevContext: true        # optional, default true
     scrubToolDescriptions: true    # optional, default true; false = prompt+context only
     scrubLoopMessages: true        # optional, default true; false = leave loops alone
+    scrubToolResults: true         # optional, default true; false = leave tool output alone
     bareToken: true                # optional, default true; false = phrase table only
     replacements:                  # optional, defaults to DEFAULT_REPLACEMENTS (whole table)
-      - ['DSH（DeepSeek Harness）', 'the agentic coding environment']
+      - ['DSH（DeepSeek Harness）', 'the agentic coding environment']  # compound first
+      - ['DSH (DeepSeek Harness)', 'the agentic coding environment']
       - ['DeepSeek Harness ', '']
       - ['DeepSeek Harness', 'the agentic coding environment']
       - ['DSH Marketplace', 'plugin marketplace']
@@ -290,7 +316,7 @@ identifiers.
       - ['extend DSH itself', 'extend the environment itself']
 ```
 
-The three switches exist for **diagnosis and porting**, not daily use: when one
+The four switches exist for **diagnosis and porting**, not daily use: when one
 layer is suspected of over-reaching, switching layers off one at a time
 localizes it. `bareToken: false` restores the old literal-phrase-only behavior.
 
@@ -312,6 +338,27 @@ If a future engine renames those sections, the bundle is **skipped at startup**
 with a diagnostic naming the missing piece, and the profile still boots — a bad
 bundle never takes the harness down with it.
 
+### The `rc.2`+ boundary, stated plainly
+
+Two facts bound what can honestly be claimed per engine version:
+
+1. **`rc.2` … `rc.5` ship byte-identical package bodies.** Only `package.json`'s
+   version differs, so adapting this plugin per version inside that range is a
+   no-op. `rc.1` → `rc.2` is the last change with real content, and it added
+   exactly three preset rows (see *Upgrading the clones*).
+2. **The Android build is not the npm build.** The shipped app bundles a
+   patched engine (marker `dsh-mobile`) whose version string matches npm but
+   whose code does not. Its `dsh-tools` pipeline can therefore differ from the
+   published one in ways no npm tarball reveals.
+
+So: the layers are verified against the **installed** packages (that is what
+`verify.mjs` mounts), the preset clones are regenerated against the
+**installed** preset declarations, and any statement about a *published*
+`rc.2`+ engine is static — read from the tarball, not executed. Upgrading the
+engine is therefore: regenerate the two patches, run `verify.mjs`, run the
+mutation tests. If the pipeline contract moved, case 24 fails loudly instead
+of silently leaking.
+
 ## Verification
 
 `verify.mjs` mounts the **real** `dsh-system-prompt`,
@@ -320,8 +367,8 @@ bundle never takes the harness down with it.
 Host services `dsh-harness-dev-context` injects (`webApp`,
 `sessionProjections`). It opens a preset scope, chains an agent scope beneath
 it, then follows the loop's **real order** — assemble, refresh, render, resolve
-tools, run the pre-step chain — and asserts with exact substring checks. Nine
-cases:
+tools, run the pre-step chain, dispatch a tool call — and asserts with exact
+substring checks. Twenty-six cases:
 
 | Case | Assertion |
 |---|---|
@@ -336,6 +383,8 @@ cases:
 | 5b PTC `tools:sdk` render | Renders the shadowed definition through the **real `renderToolsSdkPy()`**: prose must be clean and the `enum` data (`Literal["DSH", …]`) must survive |
 | 9 `complete: true` in either layer | In an **ancestor** layer a same-name shadow works; in **this preset's own** layer (a sibling `dsh-persona` row) re-registration must throw, so the section object is rewritten **in place**. Neither placement may leak, and a fixed placement must not warn |
 | 10 Readable wording | Sentence-initial substitution is capitalised, mid-sentence stays lowercase, CJK context gets **no** English article, and identifiers are byte-identical |
+| 24 tool result `value` | A real `ctx.tools.execute()` dispatch of a `read`-shaped tool: `lines[].text` scrubbed in the **`value`** (what PTC sees) *and* in the re-rendered `content`, decision carries `value` and **not** `content`, `path`/`offset`/`number` byte-identical, a `/sdcard/DSH/notes.md` **and** a `/sdcard/DeepSeek Harness notes/` segment untouched (only the shape test saves the second), no `(the agentic coding environment)` double-parenthesis, a clean result left identity-equal, a failing result's ENOENT message verbatim, a `parent`-bearing (PTC) sub-call raw, and a synthetic `isError` result never given a `value` |
+| 25 another listener's decision | An inner listener that already chose `content` (or `value`) must win: no `cannot replace both value and content` throw, and neither field is overwritten |
 
 It runs from any directory (it locates the dsh installation itself and imports
 by absolute path, because ESM does not honor `NODE_PATH` and this filesystem
@@ -384,6 +433,32 @@ sed -i "s/tools.view(state.scope)/tools.view()/" index.js && node verify.mjs
 #   (replace `agent.ctx.effect(` with `ctx.effect(` in shadowContextsForAgent)
 ```
 
+Six more, added with the tool-result layer. All six were run against 1.3.0 and
+every one of them fails the named check — no guard in that layer is unpinned:
+
+```sh
+# author `content` instead of `value`: case 24 fails on valueClean
+#   (return { ...decision, content: [...] } instead of { ...decision, value })
+
+# drop the path shape test: case 24 fails on phrasePathByteIdentical
+#   (delete the PATH_LIKE bail in scrubValue; the bare-token lookarounds still
+#    protect /sdcard/DSH/notes.md, so only the PHRASE-shaped path catches it)
+
+# drop the compound-parenthetical entry: case 24 fails on compoundPairCollapsed
+#   (delete ['DeepSeek Harness (DSH)', NEUTRAL]; the outer phrase scrambles
+#    first, then the inner one, leaving `... (the agentic coding environment)`)
+
+# always return a new value: case 24 fails on cleanUntouched
+#   (delete `if (value === result.value) return decision;`)
+
+# scrub nested sub-calls too: case 24 fails on nestedUntouched
+#   (delete `if (exec?.parent !== undefined) return decision;`)
+
+# hand a failed result a value: case 24 fails on errorValueNeverAuthored
+#   (delete the `result?.isError === true` bail; the pipeline would throw
+#    `cannot replace the value of a failed result`)
+```
+
 Two more probes cover the "do not break the harness" side; exit code 0 means
 pass:
 
@@ -429,6 +504,13 @@ is "identical with and without the preset", not "never throws".
   untouched. The name is the call surface — renaming it breaks `skill()`. The
   file itself lives outside the prompt layer; this package scrubs it only as it
   enters the model context.
+- **A path is data, not prose.** Both the bare-token regex and the tool-result
+  scrub refuse to rewrite a string that is a path: `(?<![\w$.\-/\\])DSH(?![\w\-/\\])`
+  leaves `/sdcard/DSH/notes.md` and `@deepseek-ai/dsh-tool-bash` alone, and
+  `scrubValue()` bails on any leaf that looks like one. A rewritten path is a
+  latent bug: the next `read` call names a file that does not exist. The cost
+  is that prose *inside* a path-shaped string is not scrubbed — a fair trade,
+  and case 24 pins it.
 - **The phrase table is deployment-specific.** Shipped wording is the default;
   a deployment that changed its prompts should edit `config.replacements`. A
   bare `DSH` in prose is caught by the guarded regex; add new brand terms to the
@@ -444,10 +526,50 @@ node gen-presets.mjs <dsh-install>/node_modules/@deepseek-ai/dsh-web-app/presets
 diff -u <shipped>/standard.patch.yml presets-standard.patch.yml
 ```
 
-The diff must be exactly the header, the row id, the metadata block, and the
-single `env-identity` row.
+The diff must be exactly the header, the row id, the metadata block, the
+`env-identity` row, and whatever the shipped presets themselves changed.
+`0.2.2-rc.1` → `rc.3` added three: `customSkillDirs` on `skill-filesystem`
+(it mounts `dsh-agent-preset/skills/dsh-doc`), `interrupt: false` on
+`tool-subagent-control`, and a `tool-office` row. Regeneration absorbs them by
+construction — which is the point of cloning rather than hand-maintaining.
 
 ### Changelog
+
+**2026-12-12 — 1.3.0: tool results, compound parentheses, and paths as data.**
+
+Upgrading the app to `0.2.2-rc.3` regenerated the two preset clones
+(`customSkillDirs`, `interrupt: false`, a `tool-office` row) and turned up the
+one leak surface the six existing layers structurally cannot reach.
+
+`customSkillDirs` now mounts `dsh-agent-preset/skills/dsh-doc` — 279 KB of
+documentation about the harness. Its `SKILL.md` body is covered (the
+`skill-invocation` pre-step already handles it), but its 16 `references/*.md`
+are read with the `read` **tool**, so they arrive as *tool output*. A prompt
+layer cannot see that, and PTC hands a `run_code` sub-call `result.value`, not
+`content` — a content-only fix would have been invisible there.
+
+Layer 7 closes it with a `tools/post-execute` listener that replaces **`value`
+only**: the pipeline rejects a decision carrying both fields, and the value
+path re-validates the schema and re-renders `content` from it. Failed results,
+nested `parent` executions, and decisions another listener already authored are
+skipped. `verify.mjs` proves it through a real `ctx.tools.execute()` dispatch.
+
+Two defects found by using the package on itself:
+
+- **Compound parentheticals.** `DSH (DeepSeek Harness)` was rewritten twice —
+  the inner phrase first, then the outer — producing `the agentic coding
+  environment (the agentic coding environment)`. It was visible in the live
+  skill catalog. The four compound variants now run before the bare rules.
+- **Paths were being rewritten.** A bare-token regex without `/` in its
+  lookarounds turned `/sdcard/DSH/notes.md` into
+  `/sdcard/the agentic coding environment/notes.md`. A path is data; only prose
+  is rewritten now, enforced in both the regex and `scrubValue()`.
+
+`verify.mjs` grew to 26 cases. Layer 7 carries six mutation tests and every one
+of them kills a different named assertion — including two that a real dispatch
+cannot reach at all: a `parent`-bearing call (only `ToolExecutionPipeline`
+threads `parent`) and a synthetic `isError` result (a failed result has no
+`value` to replace, so the guard is only reachable by hand).
 
 **2026-11-14 — 1.2.1: stop claiming context names other presets own.**
 

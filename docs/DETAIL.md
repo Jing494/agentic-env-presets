@@ -12,7 +12,7 @@ creating a new session. Existing sessions keep the preset they started with.
 Pick one of these — no build step, no native dependency, no install script.
 
 ```sh
-# from npm (recommended) — pinned form: dsh-agentic-env-presets@1.2.1
+# from npm (recommended) — pinned form: dsh-agentic-env-presets@1.3.0
 dsh plugin --profile web add dsh-agentic-env-presets
 
 # from GitHub (tracks the default branch, includes unreleased commits)
@@ -23,7 +23,7 @@ dsh plugin --profile web add link:/path/to/agentic-env-presets
 ```
 
 Or use the install box on this page. It takes exactly three shapes: the **npm
-package name** (`dsh-agentic-env-presets`, optionally `@1.2.1`), a **GitHub
+package name** (`dsh-agentic-env-presets`, optionally `@1.3.0`), a **GitHub
 repository URL** (`https://github.com/Jing494/agentic-env-presets`), or an
 **absolute local directory path**.
 
@@ -48,7 +48,7 @@ session. What a preset *can* do is contribute prompt sections **in its own scope
 the registry's scoped layers are keyed by section name, so a same-named registration
 **shadows** the global one for this preset's agents and only for them.
 
-Six layers, in priority order:
+Seven layers, in priority order:
 
 1. **Replace the identity** — re-register `harness:identity` in the preset scope.
 2. **Silence harness-maintenance context** — register `harness:source` and
@@ -83,19 +83,36 @@ Six layers, in priority order:
    (after checking it is neither frozen nor shared, and restored on unload).
 6. **Scrub what is left** — a `system-prompt/assemble` fallback, plus an outermost
    (`{prepend:true}`) `agent/pre-step` listener that rewrites the skill-catalog message.
+7. **Scrub tool results** — a `tools/post-execute` listener replacing `value` only. A
+   `read` result is data, not prompt text, and PTC hands a sub-call `result.value`
+   rather than `content`, so a content-only rewrite would be invisible there. Both
+   fields in one decision is a hard pipeline `TypeError`. Failed results, nested
+   `parent` executions, and decisions another listener already authored are skipped.
+   Within the tree only string leaves are rewritten, and a path-shaped leaf is left
+   byte for byte.
 
-Brand text lives on **five** surfaces owned by four different subsystems, plus the
-`complete: true` path that bypasses the waterfall entirely — hence six layers. Two are counter-intuitive:
+Brand text lives on **six** surfaces owned by five different subsystems, plus the
+`complete: true` path that bypasses the waterfall entirely — hence seven layers.
+Three are counter-intuitive:
 
 - **Runtime context is re-resolved after the waterfall**, so scrubbing it only in the
   waterfall passes a unit test and leaks in the real request.
 - **The skill catalog is appended after `next()`**, so the `agent/pre-step` listener
   must be outermost; a default inner registration scans an empty decision and then the
   catalog arrives with the brand intact.
+- **A tool result is not prompt text.** `read` streams file bodies through the tool
+  pipeline, and PTC exposes `value` (not `content`) to a `run_code` sub-call. The
+  seam is `tools/post-execute`, and the decision must author `value` alone: the
+  pipeline re-validates the schema and re-renders `content` from it.
 
-The phrase table is literal `split/join`, and order matters (longest first). A bare
-`DSH` falls to a narrow guarded regex, `(?<![\w$.\-])DSH(?![\w\-])`, which keeps
-`$DSH_HOME`, `__DSH_BOOT__`, `engines.dsh` and friends byte-identical.
+The phrase table is literal `split/join`, and order matters (longest first): the
+compound parentheticals (`DSH (DeepSeek Harness)` and its three variants) must run
+before the bare rules, or the inner phrase is replaced first and the outer one wraps
+the result — `the agentic coding environment (the agentic coding environment)`.
+A bare `DSH` falls to a narrow guarded regex, `(?<![\w$.\-/\\])DSH(?![\w\-/\\])`,
+which keeps `$DSH_HOME`, `__DSH_BOOT__`, `engines.dsh` and friends byte-identical —
+and keeps a PATH SEGMENT such as `/sdcard/DSH/notes.md` intact, because a rewritten
+path is a follow-up call to a file that does not exist.
 
 Deliberately **not** done: no global patch to framework strings, no `complete: true`
 takeover (it would swallow tool guidance and break prompt caching), no renaming of
@@ -111,9 +128,11 @@ tools (that is the call surface).
     silenceDevContext: true        # optional, default true
     scrubToolDescriptions: true    # optional, default true; false = prompt+context only
     scrubLoopMessages: true        # optional, default true; false = leave loops alone
+    scrubToolResults: true         # optional, default true; false = leave tool output alone
     bareToken: true                # optional, default true; false = phrase table only
     replacements:                  # optional, defaults to DEFAULT_REPLACEMENTS (whole table)
-      - ['DSH（DeepSeek Harness）', 'the agentic coding environment']
+      - ['DSH（DeepSeek Harness）', 'the agentic coding environment']  # compound first
+      - ['DSH (DeepSeek Harness)', 'the agentic coding environment']
       - ['DeepSeek Harness ', '']
       - ['DeepSeek Harness', 'the agentic coding environment']
       - ['DSH Marketplace', 'plugin marketplace']
@@ -138,19 +157,25 @@ diagnostic naming the missing piece — the profile still boots.
 
 `verify.mjs` mounts the real prompt, tools, executor and agent packages, opens a preset
 scope, chains an agent scope beneath it, then follows the loop's real order — assemble,
-refresh, render, resolve tools, run the pre-step chain — and asserts on exact substrings
-across twenty cases. Exit code 0 means all pass.
+refresh, render, resolve tools, run the pre-step chain, dispatch a tool call — and
+asserts on exact substrings across twenty-six cases. Exit code 0 means all pass.
 
 ```sh
 node verify.mjs            # or: node verify.mjs <path-to-dsh-installation>
 ```
 
-The seven cases cover: default config, silencing off, baseline preset (must still show
+The earlier cases cover: default config, silencing off, baseline preset (must still show
 the brand), after `refreshContext()`, tool schemas, the skill catalog (which must be
-**actually rewritten**), and identifier safety.
+**actually rewritten**), and identifier safety. Cases 24 and 25 cover the tool-result
+layer: a real dispatch whose `value` is scrubbed while `path` and the counts stay byte
+identical, a PTC (`parent`-bearing) sub-call left raw, a synthetic `isError` result never
+given a `value`, and an inner listener's own decision left alone.
 
 **Run the mutation tests after any change**: dropping `{prepend:true}` must fail case 6,
-and disabling the context shadow must fail case 4. A suite that always passes is not a
+and disabling the context shadow must fail case 4. In the tool-result layer every guard
+is pinned the same way — `content` instead of `value`, no `PATH_LIKE` bail, no compound
+parenthetical pair, an unconditional new value, no `exec.parent` bail, and no `isError`
+bail each fail case 24 on a different named check. A suite that always passes is not a
 suite.
 
 ## Limits

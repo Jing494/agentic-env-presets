@@ -13,7 +13,7 @@
 
 "模型能读到的"比想象中宽：除了系统提示词，还包括**运行时上下文**、**工具 schema 的
 description**、以及**每步注入的技能目录消息**。四类文本分属四个子系统，所以插件是
-五层而不是一层——详见[原理](#原理)。
+七层而不是一层——详见[原理](#原理)。
 
 ## 安装
 
@@ -29,7 +29,7 @@ Web GUI 的插件管理器用同一个输入框完成上面三种安装（**设�
 | 填这个 | 装到的东西 | 解析类型 |
 |---|---|---|
 | `dsh-agentic-env-presets` | npm 上的最新版 | registry |
-| `dsh-agentic-env-presets@1.2.1` | npm 上那个确切版本 | registry |
+| `dsh-agentic-env-presets@1.3.0` | npm 上那个确切版本 | registry |
 | `https://github.com/Jing494/agentic-env-presets` | GitHub 默认分支 | git |
 | `github:Jing494/agentic-env-presets` | GitHub 默认分支 | git |
 | `/absolute/path/to/agentic-env-presets` | 本地检出目录 | path |
@@ -56,7 +56,7 @@ dsh plugin --profile web add dsh-agentic-env-presets
 想自己控制升级时机的话，可以钉死版本：
 
 ```sh
-dsh plugin --profile web add dsh-agentic-env-presets@1.2.1
+dsh plugin --profile web add dsh-agentic-env-presets@1.3.0
 ```
 
 ### 从 GitHub 安装
@@ -116,8 +116,8 @@ dsh plugin --profile web remove dsh-agentic-env-presets
 |---|---|
 | [`presets-standard.patch.yml`](presets-standard.patch.yml) | Standard 克隆，预设 id `standard-env`，Loader 行 `preset-standard-env` |
 | [`presets-ptc.patch.yml`](presets-ptc.patch.yml) | PTC 克隆（仅 `run_code` 执行器，workflow / 插件市场工具关闭），预设 id `ptc-env` |
-| [`index.js`](index.js) | `env-identity` 改写插件（五层，短语表与三个开关可配置） |
-| [`verify.mjs`](verify.mjs) | 针对真实官方插件的 24 组可复跑验证（含变异测试说明） |
+| [`index.js`](index.js) | `env-identity` 改写插件（七层，短语表与四个开关可配置） |
+| [`verify.mjs`](verify.mjs) | 针对真实官方插件的 26 组可复跑验证（含变异测试说明） |
 | [`probe-restrict.mjs`](probe-restrict.mjs) | 证明工具同名遮蔽**不会**绕过子 agent 的 `tools.restrict()` |
 | [`probe-robust.mjs`](probe-robust.mjs) | 证明缺服务/缺字段时**降级为 no-op 而不抛错**（含对照实验） |
 | [`gen-presets.mjs`](gen-presets.mjs) | 从官方文件重新生成两个 patch（保真检查／升级工具） |
@@ -150,7 +150,7 @@ agent scope   每会话追加项
 空遮蔽项仍然作为 assembly 条目存在，但 `renderPrompt` 会丢弃空 section，空 context
 在拼接快照时消失。全局 owner 仍挂载给其他所有预设。
 
-### 品牌字样在**五个**地方，不在一个地方
+### 品牌字样在**六个**地方，不在一个地方
 
 这一点是 1.1.1 的核心疏漏：它只盖住了系统提示词的两个 section，于是真实会话里模型
 仍然自报品牌。
@@ -161,6 +161,7 @@ agent scope   每会话追加项
 | 运行时上下文 context | 各 owner 注册、**循环事后重算** | **agent 层**的委托包装；本预设自己那层则原地改 `text` |
 | 工具 schema 的 description | `dsh-tools` | 同名 `tools.register()`，转发可执行回调 |
 | 循环注入的 user message（技能目录） | `dsh-tool-skill` 等 | `agent/pre-step`，且必须 `{prepend:true}` |
+| 工具**返回值**（文件正文） | `dsh-tools` 流水线 | `tools/post-execute`，只替换 `value` |
 | 其余漏网 | 任意 | `system-prompt/assemble` 兜底 |
 
 其中两条尤其反直觉，值得单独说：
@@ -172,11 +173,17 @@ agent scope   每会话追加项
 - **技能目录是在 `next()` 之后追加的。** 所以 `agent/pre-step` 监听器必须是
   **最外层**（`{prepend:true}`）；按默认内层注册会先跑完、扫到空目录、什么也没擦，
   然后目录才带着品牌被追加进来。这一条在 `verify.mjs` 里有专门的用例。
+- **工具返回值不是提示词里的散文。** `read` 会把文件正文原样吐回来，所以一份
+  *讨论* harness 的技能／文档文件是以**数据**形式进入模型的，任何提示词层都看不见；
+  而 PTC 交给 `run_code` 子调用的是 `result.value`，不是 `content`。接缝是
+  `tools/post-execute`，且决策只能替换 `value`：同时写两个字段流水线会直接抛
+  `cannot replace both value and content`，而走 value 这条路会重新校验 schema、
+  并用它重新渲染 `content`。
 
 ## 插件做了什么（`index.js`）
 
 它是一个普通的 Cordis 函数插件（`name`、`inject`、`apply`），**无运行时依赖**，作为
-每个预设里的一行挂载。五层：
+每个预设里的一行挂载。七层：
 
 1. **换身份句。** 在 preset scope 内用 `config.identity` 注册 `harness:identity`。
    同名 ⇒ 全局那条被替换，而不是重复。
@@ -208,12 +215,23 @@ agent scope   每会话追加项
 6. **擦除残留 token。** 一个 scope 过滤的 `system-prompt/assemble` waterfall 监听器
    兜底，加一条 `agent/pre-step`（最外层）改写**技能目录与技能正文**消息
    （`skill-catalog` / `skill-invocation` 等），并靠消息 id 排除用户自己的发言。
+7. **擦工具返回值。** `tools/post-execute` 监听器只替换 `value`，且只在擦完的树
+   变成另一个对象时才替换。跳过失败结果（没有 `value` 可换，而且那是工具自己的
+   诊断信息）、跳过带 `parent` 的嵌套调用（否则会改动正在运行的 `run_code` 脚本
+   中途收到的内容）、跳过内层监听器已经写好的 `value`/`content`。树里只重写
+   **字符串叶子**：`read.lines[].text` 是散文，`read.path`、`offset` 和一切数字
+   都是数据。看起来像路径的叶子（`/sdcard/DSH/notes.md`、
+   `@deepseek-ai/dsh-tool-bash`）**一个字节都不动**——改写路径等于构造一个后续
+   调用根本读不到的文件。
 
-第 5 层的短语表用字面 `split/join`，**顺序有意义**（长短语在前），带尾空格的
+短语表用字面 `split/join`，**顺序有意义**（长短语在前），带尾空格的
 `DeepSeek Harness ` 先跑，于是 "the DeepSeek Harness implementation checkout" 变成
-"the implementation checkout"，而不是 "the the …"。
+"the implementation checkout"，而不是 "the the …"。同一条顺序规则也是**复合括号**
+的修法：`DSH (DeepSeek Harness)` 及其三种变体必须排在裸规则**之前**，否则内层先被
+替换、外层再套一层，得到 `the agentic coding environment (the agentic coding
+environment)` —— 这正是某个已发布技能描述真实产出过的字符串。
 
-裸 `DSH` 散文由一条**带三重断言的窄正则** `(?<![\w$.\-])DSH(?![\w\-])` 兜底。
+裸 `DSH` 散文由一条**带守卫的窄正则** `(?<![\w$.\-\/\\])DSH(?![\w\-\/\\])` 兜底（类里加了 `/` 与 `\`，连路径**段**也不动）。
 它与 1.1.1 的"绝不用正则"原则相反，但实践证明纯短语表永远滞后于插件作者的措辞。
 替换后若处在句首，首字母会大写（`DSH rules apply` → `The … rules apply`），
 但**中文语境不加英文冠词**（`DSH 的规则` 不会变成 `The … 的规则`）。
@@ -243,9 +261,11 @@ $DSH_HOME   DSH_ENV_PREFIX   __DSH_BOOT__   engines.dsh
     silenceDevContext: true        # 可选，默认 true
     scrubToolDescriptions: true    # 可选，默认 true；关掉则只擦提示词与上下文
     scrubLoopMessages: true        # 可选，默认 true；关掉则不碰上下文/技能目录
+    scrubToolResults: true         # 可选，默认 true；关掉则不碰工具返回值
     bareToken: true                # 可选，默认 true；关掉则只跑短语表，不跑裸 DSH 正则
     replacements:                  # 可选，默认见 DEFAULT_REPLACEMENTS；整表替换
-      - ['DSH（DeepSeek Harness）', 'the agentic coding environment']
+      - ['DSH（DeepSeek Harness）', 'the agentic coding environment']  # 复合形态在前
+      - ['DSH (DeepSeek Harness)', 'the agentic coding environment']
       - ['DeepSeek Harness ', '']
       - ['DeepSeek Harness', 'the agentic coding environment']
       - ['DSH Marketplace', 'plugin marketplace']
@@ -254,7 +274,7 @@ $DSH_HOME   DSH_ENV_PREFIX   __DSH_BOOT__   engines.dsh
       - ['extend DSH itself', 'extend the environment itself']
 ```
 
-三个开关是为**排障与移植**留的，不是日常配置：怀疑某一层误伤正常文本时，逐层关掉就能
+四个开关是为**排障与移植**留的，不是日常配置：怀疑某一层误伤正常文本时，逐层关掉就能
 定位。`bareToken: false` 保留"纯字面短语"的旧行为。
 
 ## 兼容性
@@ -272,13 +292,29 @@ $DSH_HOME   DSH_ENV_PREFIX   __DSH_BOOT__   engines.dsh
 如果将来的引擎改掉了这些 section 名，bundle 会在**启动时被跳过**并打印诊断，明确指出
 缺了哪一块，而 profile 本身照常启动——坏 bundle 永远不会把 harness 一起带走。
 
+### `rc.2`+ 的边界，说清楚
+
+两件事界定了「每个引擎版本能诚实声称什么」：
+
+1. **`rc.2` … `rc.5` 的包体逐字节相同。** 只有 `package.json` 的版本号不同，所以
+   在这个区间里按版本逐个适配是空操作。`rc.1` → `rc.2` 是最后一次有实质改动的地方，
+   它只加了三行预设（见「升级克隆」）。
+2. **Android 构建不是 npm 构建。** 应用内置的是打过补丁的引擎（标记 `dsh-mobile`），
+   版本号与 npm 相同、代码不同，它的 `dsh-tools` 流水线可能以 npm 包看不出来的方式
+   不一样。
+
+于是：各层是对着**已安装**的包验证的（`verify.mjs` 挂的就是它们），预设克隆是对着
+**已安装**的预设声明重新生成的；任何关于**已发布** `rc.2`+ 引擎的结论都是静态读取
+（读 tarball，不执行）。所以升级引擎的流程就是：重新生成两个 patch、跑 `verify.mjs`、
+跑一条变异测试。如果流水线契约变了，用例 24 会直接失败，而不是悄悄泄漏。
+
 ## 验证
 
 `verify.mjs` 挂载**真实的** `dsh-system-prompt`、`dsh-harness-dev-context`、
 `dsh-persona`、`dsh-tools`、`dsh-tool-executor-native`、`dsh-agent`、`dsh-scope`，
 外加 `dsh-harness-dev-context` 注入的两个 Host 服务桩（`webApp`、`sessionProjections`）。
 它开一个 preset scope，在其下链一个 agent scope，然后按**循环真实的顺序**装配、刷新、
-渲染、解析工具、跑 pre-step，做**精确子串**断言。二十组：
+渲染、解析工具、跑 pre-step、真实派发一次工具调用，做**精确子串**断言。二十六组：
 
 | 用例 | 断言 |
 |---|---|
@@ -293,6 +329,8 @@ $DSH_HOME   DSH_ENV_PREFIX   __DSH_BOOT__   engines.dsh
 | 5b PTC `tools:sdk` 渲染 | 用**真实的 `renderToolsSdkPy()`** 渲染遮蔽后的定义，散文必须干净，而 `enum` 数据（`Literal["DSH", …]`）必须保留 |
 | 9 `complete: true` 的两种摆放 | 放在**祖先层**要能同名遮蔽；放在**本预设同一层**（`dsh-persona` 就是同层兄弟行）时同名注册必然抛错，必须改为**原地重写 section 对象**。两种摆放都不得泄漏，且修好后不再打 warn |
 | 10 措辞可读 | 句首替换后首字母大写；句中仍小写；中文前后**不加**英文冠词；标识符一字节不变 |
+| 24 工具返回的 `value` | 用真实的 `ctx.tools.execute()` 派发一个 `read` 形状的工具：`lines[].text` 在 **`value`**（PTC 看到的那份）与重新渲染的 `content` 里都干净；决策只带 `value`、**不带** `content`；`path`/`offset`/`number` 一字节不变；`/sdcard/DSH/notes.md` 与 `/sdcard/DeepSeek Harness notes/` 两种路径段都不动（后者只有路径形状判断能救）；不出现 `(the agentic coding environment)` 这种双括号；干净结果保持同一对象；失败结果的 ENOENT 原文逐字保留；带 `parent` 的 PTC 子调用保持原样；合成的 `isError` 结果绝不被塞 `value` |
+| 25 别的监听器已经决定的结果 | 内层监听器已经选定的 `content`（或 `value`）必须生效：不抛 `cannot replace both value and content`，两个字段都不被覆盖 |
 
 在任何目录都能跑（它自己定位 dsh 安装目录，并用绝对路径 ESM import，因为 ESM 不认
 `NODE_PATH`，且本文件系统不允许建符号链接）：
@@ -319,6 +357,33 @@ git checkout index.js    # 复原
 ```
 
 这两条都已在 1.2.0 上实测：分别精确击穿用例 6 与用例 4，其余用例保持通过。
+
+随工具返回值层一起加的六条（1.3.0 上全部实测过，每条都精确击穿它对应的断言，
+这一层没有一条守卫是「改掉也没人发现」的）：
+
+```sh
+# 改成写 content 而不是 value：用例 24 在 valueClean 上失败（流水线 TypeError，
+#   而 PTC 拿到的 value 仍带品牌）
+#   （把 { ...decision, value } 换成 { ...decision, content: [...] }）
+
+# 去掉路径形状判断：用例 24 在 phrasePathByteIdentical 上失败
+#   （删掉 scrubValue 里的 PATH_LIKE 退出；裸词的前后视仍能护住
+#    /sdcard/DSH/notes.md，所以只有整词短语做目录名那一路能抓到它）
+
+# 去掉复合括号词条：用例 24 在 compoundPairCollapsed 上失败
+#   （删掉 DeepSeek Harness (DSH) 那条；外层短语先被换掉，
+#    内层再被换一次，留下括号套括号的中性词）
+
+# 永远返回新对象：用例 24 在 cleanUntouched 上失败
+#   （删掉 if (value === result.value) return decision;）
+
+# 连嵌套子调用一起擦：用例 24 在 nestedUntouched 上失败
+#   （删掉 if (exec?.parent !== undefined) return decision;）
+
+# 给失败结果塞 value：用例 24 在 errorValueNeverAuthored 上失败
+#   （删掉 result?.isError === true 这条退出；流水线会抛
+#    cannot replace the value of a failed result）
+```
 
 另外两个探针覆盖"不炸"这一面，退出码 0 表示通过：
 
@@ -352,6 +417,12 @@ node probe-robust.mjs     # 缺 tools 服务 / 缺 layers / 空配置 / provider
   多个层共享时才会退回"打 warn 不修"——那两种情况会明确写日志，不会静默。
 - **技能的名字**（如 `dsh-plugin-store`）与磁盘上的 `SKILL.md` 文件本身没改。前者是
   调用面，改名会打断 `skill()` 调用；后者不在提示词层，本包只在它进入上下文时擦洗。
+- **路径是数据，不是散文。** 裸 token 正则与工具返回值擦洗都会拒绝改写「看起来像
+  路径」的字符串：`(?<![\w$.\-/\\])DSH(?![\w\-/\\])` 让
+  `/sdcard/DSH/notes.md`、`@deepseek-ai/dsh-tool-bash` 原样保留，`scrubValue()`
+  也会在任何路径形状的叶子上直接退出。改写路径是个潜伏 bug：下一次 `read` 会去读一个
+  不存在的文件。代价是「路径形状字符串**内部**的散文」不会被擦——这个取舍由用例 24
+  钉住。
 - **短语表是部署相关的。** 官方措辞是默认值；改过自己提示词的部署应编辑
   `config.replacements`。裸 `DSH` 由那条带断言的窄正则兜底，新增品牌词请加进表里——
   框架升级后请重跑 `verify.mjs`，并跑一次变异测试。
@@ -365,9 +436,44 @@ node gen-presets.mjs <dsh-install>/node_modules/@deepseek-ai/dsh-web-app/presets
 diff -u <shipped>/standard.patch.yml presets-standard.patch.yml
 ```
 
-diff 必须恰好只有：文件头、行 id、元数据块、以及 `env-identity` 这一行。
+diff 必须恰好只有：文件头、行 id、元数据块、`env-identity` 这一行，以及官方预设
+自己变的部分。`0.2.2-rc.1` → `rc.3` 多了三处：`skill-filesystem` 的
+`customSkillDirs`（它挂载 `dsh-agent-preset/skills/dsh-doc`）、
+`tool-subagent-control` 的 `interrupt: false`、以及一行 `tool-office`。逐字重新
+生成天然吸收这些变化——这正是「克隆而不是手工维护」的意义。
 
 ### 变更记录
+
+**2026-12-12 —— 1.3.0：工具返回值、复合括号、路径即数据。**
+
+应用升到 `0.2.2-rc.3` 后重新生成两个预设克隆（`customSkillDirs`、
+`interrupt: false`、一行 `tool-office`），同时暴露出既有六层结构上够不到的
+最后一个泄漏面。
+
+`customSkillDirs` 现在挂载 `dsh-agent-preset/skills/dsh-doc`——279 KB 讲 harness
+的文档。它的 `SKILL.md` 正文是被覆盖的（`skill-invocation` 的 pre-step 早就在管），
+但 16 个 `references/*.md` 是用 `read` **工具**读的，于是以**工具输出**的形式到达模型。
+提示词层看不见它，而 PTC 交给 `run_code` 子调用的是 `result.value` 而不是 `content`
+——只改 content 的做法在那里完全不可见。
+
+第 7 层用 `tools/post-execute` 监听器堵住它，只替换 **`value`**：流水线拒绝同时带两个
+字段的决策，而走 value 这条路会重新校验 schema 并用它重新渲染 `content`。失败结果、
+带 `parent` 的嵌套执行、以及别的监听器已经写好的决策都跳过。`verify.mjs` 用真实的
+`ctx.tools.execute()` 派发来证明这一点。
+
+另外两个缺陷是在用这个包描述它自己时发现的：
+
+- **复合括号。** `DSH (DeepSeek Harness)` 被替换了两次——先内层再外层——产出
+  `the agentic coding environment (the agentic coding environment)`。它在线上技能
+  目录里就能看到。四个复合变体现在排在裸规则之前。
+- **路径被改写。** 裸 token 正则的断言里没有 `/`，于是
+  `/sdcard/DSH/notes.md` 变成了 `/sdcard/the agentic coding environment/notes.md`。
+  路径是数据，现在只改写散文，正则与 `scrubValue()` 两处都锁住。
+
+`verify.mjs` 扩到 26 组。第 7 层配了六条变异测试，每条都击穿一个**不同**的断言名；
+其中两条用真实派发根本测不到：带 `parent` 的调用（只有 `ToolExecutionPipeline` 会
+传 `parent`）与合成的 `isError` 结果（失败结果里没有 `value` 可换，那条守卫只能手工
+构造才碰得到）。
 
 **2026-11-11 —— 针对 DSH `0.2.2-rc.1` 重新克隆（修复了一个坏行）。**
 
