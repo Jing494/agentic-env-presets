@@ -66,6 +66,11 @@ Pinned to an exact version, if you would rather control when it moves:
 dsh plugin --profile web add dsh-agentic-env-presets@1.3.0
 ```
 
+Pinning only resolves versions that are **already on the registry**. A version
+that is tagged in git but not yet published resolves to nothing — npm has no
+such version, so the install fails rather than falling back. For anything
+ahead of the published release, use the GitHub or local form below.
+
 ### From GitHub
 
 Tracks the repository's default branch — you get whatever is committed, including
@@ -95,6 +100,21 @@ writes it into `$DSH_HOME/profiles/<profile>/package.json` under
 ```sh
 dsh --profile web --dump-config | grep -E 'preset-(standard|ptc)-env'
 ```
+
+A registered bundle is not the same as a **current** one. `npm install` of a
+version range is a copy taken once, so editing this repo changes nothing the
+Host loads — and if the profile manifest pins a released version, the next
+`pnpm install` restores that release over any file you copied in by hand. The
+install is only live when it is a link or a fresh copy:
+
+```sh
+ls -ld  $DSH_HOME/profiles/web/node_modules/dsh-agentic-env-presets   # -> this repo?
+grep version $DSH_HOME/profiles/web/node_modules/dsh-agentic-env-presets/package.json
+cmp     $DSH_HOME/profiles/web/node_modules/dsh-agentic-env-presets/index.js index.js
+```
+
+The first line is the one that matters: a symlink means every edit here is live
+after a restart, a real directory means you are inspecting a snapshot.
 
 Restart the profile, then pick `标准模式（中性环境）` or `PTC 模式（中性环境）`
 when creating a **new** session — the picker lists them next to the shipped
@@ -127,7 +147,7 @@ it until they restart.
 | [`presets-standard.patch.yml`](presets-standard.patch.yml) | Standard clone, preset id `standard-env`, Loader row `preset-standard-env` |
 | [`presets-ptc.patch.yml`](presets-ptc.patch.yml) | PTC clone (`run_code`-only executor, workflow / plugin-market tools disabled), preset id `ptc-env` |
 | [`index.js`](index.js) | The `env-identity` rewriter plugin (seven layers, config-driven phrase table and four switches) |
-| [`verify.mjs`](verify.mjs) | Reproducible 26-case verification against the real shipped plugins, plus mutation-test instructions |
+| [`verify.mjs`](verify.mjs) | Reproducible 28-case verification against the real shipped plugins, plus mutation-test instructions |
 | [`probe-restrict.mjs`](probe-restrict.mjs) | Proves a tool shadow does **not** bypass a subagent's `tools.restrict()` |
 | [`probe-robust.mjs`](probe-robust.mjs) | Proves missing services/fields degrade to a no-op instead of throwing (with a control case) |
 | [`gen-presets.mjs`](gen-presets.mjs) | Regenerates both patches from the shipped files (fidelity check/upgrade tool) |
@@ -179,7 +199,7 @@ real session still introduced itself with the brand name.
 | Tool **results** (file bodies) | `dsh-tools` pipeline | `tools\/post-execute`, replacing `value` only |
 | Everything left over | anyone | `system-prompt/assemble` waterfall |
 
-Two of these are counter-intuitive enough to spell out:
+Three of these are counter-intuitive enough to spell out:
 
 - **Runtime context is re-resolved *after* the waterfall.** `dsh-agent-loop`
   runs `assemble()` → waterfall → `refreshContext()` → render, and
@@ -385,6 +405,8 @@ substring checks. Twenty-six cases:
 | 10 Readable wording | Sentence-initial substitution is capitalised, mid-sentence stays lowercase, CJK context gets **no** English article, and identifiers are byte-identical |
 | 24 tool result `value` | A real `ctx.tools.execute()` dispatch of a `read`-shaped tool: `lines[].text` scrubbed in the **`value`** (what PTC sees) *and* in the re-rendered `content`, decision carries `value` and **not** `content`, `path`/`offset`/`number` byte-identical, a `/sdcard/DSH/notes.md` **and** a `/sdcard/DeepSeek Harness notes/` segment untouched (only the shape test saves the second), no `(the agentic coding environment)` double-parenthesis, a clean result left identity-equal, a failing result's ENOENT message verbatim, a `parent`-bearing (PTC) sub-call raw, and a synthetic `isError` result never given a `value` |
 | 25 another listener's decision | An inner listener that already chose `content` (or `value`) must win: no `cannot replace both value and content` throw, and neither field is overwritten |
+| 26 pre-mount context | A **function** provider registered **before** our row mounts, with no `system-prompt/change` event and no agent, must still come out clean after `refreshContext()`. This is the only assertion protecting the mount-time `rescanContexts()` call — deleting it kills this case alone, because the agent layer and the change listener already cover everything else |
+| 27 shadow ownership | The agent-layer shadow must live in the **agent's own scope**. Registered on the preset instead, it keeps occupying that layer's name after the agent is torn down, and the next sibling row declaring the same name fails to mount with `already registered in this scope` — invisible in any assembled text, so the assertion is on the **mount outcome** |
 
 It runs from any directory (it locates the dsh installation itself and imports
 by absolute path, because ESM does not honor `NODE_PATH` and this filesystem
@@ -407,14 +429,37 @@ FAIL**:
 # drop prepend: the skill-catalog case (6) must fail
 sed -i "s/onPreStep, { prepend: true }/onPreStep/" index.js && node verify.mjs
 
-# disable the context shadow: the refresh case (4) must fail
-sed -i "s/^    rescanContexts();/    \/\/ rescanContexts();/" index.js && node verify.mjs
+# drop the agent-layer context shadow: cases 1, 2, 4, 8 and 23 must fail
+#   (delete the shadowContextsForAgent(...) call inside agent/created)
 
 git checkout index.js    # restore
 ```
 
-Both were run against 1.2.0: they hit cases 6 and 4 respectively, with every
-other case still passing.
+Both were run against 1.3.0. The first hits case 6 alone. The second hits five —
+cases 1 and 2 (printed under their labels `env preset (default config)` and
+`env preset (silenceDevContext: false)`, so grep for `ASSERTION: FAIL` rather
+than for a case number), plus 4, 8 and 23. Every other case still passes.
+
+The obvious third one — deleting the mount-time `rescanContexts()` call — used
+to be listed here and no longer works as a probe: it now kills **case 26 and
+nothing else**, because the agent-layer shadow and the change listener between
+them already cover every case the old suite had. Case 26 was added for exactly
+that reason, and it is the only assertion that goes red when that call goes
+away. Two overlapping seams are good for the product and bad for a test suite;
+a seam with no failing assertion is a seam nobody will notice losing.
+
+A third probe, added with case 27 — delete the effect's owner:
+
+```sh
+# move the agent-layer shadow onto the preset's scope: case 27 must fail
+#   (replace `agent.ctx.effect(` with `ctx.effect(` in shadowContextsForAgent)
+```
+
+That one is worth running precisely because it is invisible: the suite said
+`ALL 27 CASES PASS` under it before case 27 existed, since every other case
+builds a fresh `Context` and only ever reads assembled text. What actually
+breaks is the NAME — the wrapper stays claimed in the preset layer after the
+agent is gone, so the next sibling row to declare that name is rejected.
 
 Four more, added in 1.2.1 for the defects that broke a real deployment:
 
@@ -565,11 +610,22 @@ Two defects found by using the package on itself:
   `/sdcard/the agentic coding environment/notes.md`. A path is data; only prose
   is rewritten now, enforced in both the regex and `scrubValue()`.
 
-`verify.mjs` grew to 26 cases. Layer 7 carries six mutation tests and every one
-of them kills a different named assertion — including two that a real dispatch
+`verify.mjs` grew to 28 cases: case 26 pins the mount-time context scan
+(asserted through `refreshContext()`), case 27 pins which scope owns the
+agent-layer shadow.
+Layer 7 carries six mutation tests and every one of them kills a different
+named assertion — including two that a real dispatch
 cannot reach at all: a `parent`-bearing call (only `ToolExecutionPipeline`
 threads `parent`) and a synthetic `isError` result (a failed result has no
 `value` to replace, so the guard is only reachable by hand).
+
+A deployment lesson came out of the same upgrade. The profile had this bundle
+pinned to a released version, so `node_modules` held a **copy**, not a link: the
+repo was fixed and the running Host was not, and the symptom was the compound
+parenthetical still rendering in the skill catalog. Copying the files in by hand
+works only until the next `pnpm install` puts the release back. Both are
+documented in [After installing](#after-installing) — check `ls -ld` on the
+install before believing anything you read out of the repo applies at runtime.
 
 **2026-11-14 — 1.2.1: stop claiming context names other presets own.**
 

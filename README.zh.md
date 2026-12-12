@@ -59,6 +59,10 @@ dsh plugin --profile web add dsh-agentic-env-presets
 dsh plugin --profile web add dsh-agentic-env-presets@1.3.0
 ```
 
+钉版本只能装**注册表上已经有**的版本。git 里打了 tag 但还没发布的版本解析不到东西——
+npm 上没有那个版本，于是安装会直接失败，而不是退回某个旧版。想装领先于已发布版本的
+内容，用下面的 GitHub 或本地目录形式。
+
 ### 从 GitHub 安装
 
 跟踪仓库的默认分支——你拿到的是最新提交，**包括尚未正式发布的改动**：
@@ -86,6 +90,18 @@ dsh plugin --profile web add link:/path/to/agentic-env-presets
 ```sh
 dsh --profile web --dump-config | grep -E 'preset-(standard|ptc)-env'
 ```
+
+**登记上了不等于跑的是最新的。** 按版本范围 `npm install` 得到的是一次性拷贝，所以
+改本仓库不会影响 Host 加载的代码；而如果 profile 的清单钉着某个已发布版本，下一次
+`pnpm install` 会把手工拷进去的文件重新覆盖成那个已发布版本。只有链接或重新拷贝才算真正上线：
+
+```sh
+ls -ld  $DSH_HOME/profiles/web/node_modules/dsh-agentic-env-presets   # 是 -> 指向本仓库吗
+grep version $DSH_HOME/profiles/web/node_modules/dsh-agentic-env-presets/package.json
+cmp     $DSH_HOME/profiles/web/node_modules/dsh-agentic-env-presets/index.js index.js
+```
+
+第一行才是关键：符号链接表示这里每次改完重启就生效，实体目录表示你在看一份快照。
 
 重启 profile，然后在**新建**会话时选 `标准模式（中性环境）` 或
 `PTC 模式（中性环境）`——选择器里它们会和内置预设排在一起。已存在的会话保持它
@@ -117,7 +133,7 @@ dsh plugin --profile web remove dsh-agentic-env-presets
 | [`presets-standard.patch.yml`](presets-standard.patch.yml) | Standard 克隆，预设 id `standard-env`，Loader 行 `preset-standard-env` |
 | [`presets-ptc.patch.yml`](presets-ptc.patch.yml) | PTC 克隆（仅 `run_code` 执行器，workflow / 插件市场工具关闭），预设 id `ptc-env` |
 | [`index.js`](index.js) | `env-identity` 改写插件（七层，短语表与四个开关可配置） |
-| [`verify.mjs`](verify.mjs) | 针对真实官方插件的 26 组可复跑验证（含变异测试说明） |
+| [`verify.mjs`](verify.mjs) | 针对真实官方插件的 28 组可复跑验证（含变异测试说明） |
 | [`probe-restrict.mjs`](probe-restrict.mjs) | 证明工具同名遮蔽**不会**绕过子 agent 的 `tools.restrict()` |
 | [`probe-robust.mjs`](probe-robust.mjs) | 证明缺服务/缺字段时**降级为 no-op 而不抛错**（含对照实验） |
 | [`gen-presets.mjs`](gen-presets.mjs) | 从官方文件重新生成两个 patch（保真检查／升级工具） |
@@ -164,7 +180,7 @@ agent scope   每会话追加项
 | 工具**返回值**（文件正文） | `dsh-tools` 流水线 | `tools/post-execute`，只替换 `value` |
 | 其余漏网 | 任意 | `system-prompt/assemble` 兜底 |
 
-其中两条尤其反直觉，值得单独说：
+其中三条尤其反直觉，值得单独说：
 
 - **运行时上下文在 waterfall 之后还会被重算。** `dsh-agent-loop` 的顺序是
   `assemble()` → waterfall → `refreshContext()` → 渲染。`refreshContext()` 重新解析
@@ -314,7 +330,7 @@ $DSH_HOME   DSH_ENV_PREFIX   __DSH_BOOT__   engines.dsh
 `dsh-persona`、`dsh-tools`、`dsh-tool-executor-native`、`dsh-agent`、`dsh-scope`，
 外加 `dsh-harness-dev-context` 注入的两个 Host 服务桩（`webApp`、`sessionProjections`）。
 它开一个 preset scope，在其下链一个 agent scope，然后按**循环真实的顺序**装配、刷新、
-渲染、解析工具、跑 pre-step、真实派发一次工具调用，做**精确子串**断言。二十六组：
+渲染、解析工具、跑 pre-step、真实派发一次工具调用，做**精确子串**断言。二十八组：
 
 | 用例 | 断言 |
 |---|---|
@@ -331,6 +347,8 @@ $DSH_HOME   DSH_ENV_PREFIX   __DSH_BOOT__   engines.dsh
 | 10 措辞可读 | 句首替换后首字母大写；句中仍小写；中文前后**不加**英文冠词；标识符一字节不变 |
 | 24 工具返回的 `value` | 用真实的 `ctx.tools.execute()` 派发一个 `read` 形状的工具：`lines[].text` 在 **`value`**（PTC 看到的那份）与重新渲染的 `content` 里都干净；决策只带 `value`、**不带** `content`；`path`/`offset`/`number` 一字节不变；`/sdcard/DSH/notes.md` 与 `/sdcard/DeepSeek Harness notes/` 两种路径段都不动（后者只有路径形状判断能救）；不出现 `(the agentic coding environment)` 这种双括号；干净结果保持同一对象；失败结果的 ENOENT 原文逐字保留；带 `parent` 的 PTC 子调用保持原样；合成的 `isError` 结果绝不被塞 `value` |
 | 25 别的监听器已经决定的结果 | 内层监听器已经选定的 `content`（或 `value`）必须生效：不抛 `cannot replace both value and content`，两个字段都不被覆盖 |
+| 26 挂载前就注册的 context | 在我们这一行**挂载之前**就注册好的**函数式** provider，不触发 `system-prompt/change`、不创建 agent：`refreshContext()` 之后必须干净。这是唯一一条保护「挂载时那次 `rescanContexts()`」的断言——删掉那次调用只有它会红，agent 层遮蔽与变更监听本身已经覆盖了其余用例 |
+| 27 agent 层遮蔽归属 | 遮蔽必须注册在 **agent 自己的 scope** 上。挂到预设层的话，agent 拆掉之后那个包装还占着预设层的名字，下一个要注册同名行的兄弟插件就会以 `already registered in this scope` 挂载失败——而这个错误在任何一次装配文本里都看不出来，所以断言落在**挂载结果**上 |
 
 在任何目录都能跑（它自己定位 dsh 安装目录，并用绝对路径 ESM import，因为 ESM 不认
 `NODE_PATH`，且本文件系统不允许建符号链接）：
@@ -350,13 +368,33 @@ echo $?                              # 0 = 全部通过，1 = 失败
 # 去掉 prepend：技能目录用例（6）必须失败
 sed -i "s/onPreStep, { prepend: true }/onPreStep/" index.js && node verify.mjs
 
-# 停掉上下文遮蔽：刷新用例（4）必须失败
-sed -i "s/^    rescanContexts();/    \/\/ rescanContexts();/" index.js && node verify.mjs
+# 停掉 agent 层上下文遮蔽：用例 1、2、4、8、23 必须失败
+#   （删掉 agent/created 里那次 shadowContextsForAgent(...) 调用）
 
 git checkout index.js    # 复原
 ```
 
-这两条都已在 1.2.0 上实测：分别精确击穿用例 6 与用例 4，其余用例保持通过。
+两条都在 1.3.0 上实测：前者单独击穿用例 6；后者击穿五条——用例 1、2（输出标题用的是
+标签 `env preset (default config)` 与 `env preset (silenceDevContext: false)`，不带
+编号，所以别按用例号 grep，按 `ASSERTION: FAIL` 找）、4、8、23。其余用例保持通过。
+
+至于「停掉挂载时那次 `rescanContexts()`」——这条以前列在这里，现在不能再当探针用：
+它只让**用例 26 失败，别的一条都不动**，因为 agent 层遮蔽与变更监听合起来已经覆盖了
+旧测试集里的全部用例。用例 26 正是为此加的，也是这条调用被删后唯一会红的断言。
+两条接缝重叠对产品是好事、对测试集是坏事：一条删掉没有任何断言会红的接缝，
+丢了也没人会发现。
+
+第三条随 case 27 一起来的探针——把 effect 的归属改掉：
+
+```sh
+# 把 agent 层遮蔽挂到预设层：用例 27 必须失败
+#   （把 shadowContextsForAgent 里的 `agent.ctx.effect(` 改成 `ctx.effect(`）
+```
+
+这条特别值得跑，因为它**看不出来**：在 case 27 存在之前，这个变异下测试集照样打印
+`ALL 27 CASES PASS`——其余用例每个都新建 `Context`，而且只看装配出来的文本。真正
+坏的是**名字**：agent 拆掉之后包装还占着预设层的名字，下一个要注册同名行的兄弟就
+被拒。
 
 随工具返回值层一起加的六条（1.3.0 上全部实测过，每条都精确击穿它对应的断言，
 这一层没有一条守卫是「改掉也没人发现」的）：
@@ -470,10 +508,19 @@ diff 必须恰好只有：文件头、行 id、元数据块、`env-identity` 这
   `/sdcard/DSH/notes.md` 变成了 `/sdcard/the agentic coding environment/notes.md`。
   路径是数据，现在只改写散文，正则与 `scrubValue()` 两处都锁住。
 
-`verify.mjs` 扩到 26 组。第 7 层配了六条变异测试，每条都击穿一个**不同**的断言名；
-其中两条用真实派发根本测不到：带 `parent` 的调用（只有 `ToolExecutionPipeline` 会
+`verify.mjs` 扩到 28 组：case 26 管挂载前就注册好的函数式 context 必须被擦
+（断言落在 `refreshContext()` 上），case 27 管 agent 层遮蔽必须挂在 agent 自己的
+scope 上而不是预设层。第 7 层配了六条变异测试，每条都击穿一个
+**不同**的断言名；其中两条用真实派发根本测不到：带 `parent` 的调用（只有 `ToolExecutionPipeline` 会
 传 `parent`）与合成的 `isError` 结果（失败结果里没有 `value` 可换，那条守卫只能手工
 构造才碰得到）。
+
+同一次升级还留了个部署教训。profile 把这个 bundle 钉在某个已发布版本上，于是
+`node_modules` 里放的是一份**拷贝**而不是链接：仓库改好了，跑的 Host 没改，症状就是
+技能目录里那句复合括号（`the agentic coding environment (the agentic coding
+environment)`）照旧出现。手工把文件覆盖进去只能撑到下一次 `pnpm install`——它会把
+已发布版本放回来。两条都写进[安装之后](#安装之后)了：在相信仓库里的改动已经生效之前，
+先对安装位置 `ls -ld` 看一眼。
 
 **2026-11-11 —— 针对 DSH `0.2.2-rc.1` 重新克隆（修复了一个坏行）。**
 

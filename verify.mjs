@@ -1594,8 +1594,124 @@ for (const c of [
   ]);
 }
 
+// --------------------------------------------------------------- case 26
+{
+  // A LIVE provider registered BEFORE this row mounts, with no later
+  // `system-prompt/change` and no Agent created yet.
+  //
+  // Every other seam misses it: the delegating agent-layer wrapper only exists
+  // once an Agent is built, and the change listener only fires on a LATER
+  // registration. In the real Host an earlier-sorting preset row (sandbox
+  // policy is exactly this) registers its context first, so this is the
+  // ORDINARY mount order, not an edge case.
+  //
+  // The assertion must be on `refreshContext()`, not `assemble()`: the
+  // `system-prompt/assemble` fallback scrubs the assembled snapshot either
+  // way, so an assemble-only assertion passes with the mount scan deleted and
+  // pins nothing (measured — that is how the first version of this case was
+  // wrong). A FUNCTION provider is re-resolved on refresh, so only the
+  // delegating shadow installed by the mount scan survives that step.
+  const ctx = new Context();
+  ctx.plugin(SystemPrompt, { personaPrefix: '' });
+  await tick();
+  const presetKey = {};
+  const preset = createScope(ctx, presetKey);
+  preset.ctx.plugin({
+    inject: ['systemPrompt'],
+    apply(c) {
+      c.systemPrompt.context({
+        name: 'probe:early',
+        order: 500,
+        text: () => 'Current DeepSeek Harness policy: workspace-write.',
+      });
+    },
+  });
+  await tick();
+  // Mount the env row AFTER the branded provider exists. No change event, no agent.
+  preset.ctx.plugin({ apply: envApply, inject: envInject, name: envName });
+  await tick();
+  const assembly = await ctx.systemPrompt.assemble({ scope: presetKey });
+  const refreshed = renderContextSnapshot(
+    ctx.systemPrompt.refreshContext(assembly, { scope: presetKey }),
+  );
+  report('case 26: a context registered before mount is scrubbed without a change event', {
+    cleanAfterRefresh: leaks(refreshed).length === 0,
+    sentenceIntact: refreshed.includes('the agentic coding environment policy: workspace-write.'),
+  }, [
+    `after refreshContext: ${refreshed.slice(-60)}`,
+    `brand tokens found: ${leaks(refreshed).join(', ') || 'none'}`,
+  ]);
+}
+
+// --------------------------------------------------------------- case 27
+
+{
+  // WHOSE SCOPE OWNS THE SHADOW? The agent-layer wrapper must be registered on
+  // `agent.ctx`, not on the preset's `ctx`. Registering it on the preset goes
+  // wrong in a way no assembly assertion can see: the wrapper lands in the
+  // PRESET layer, where it keeps occupying a name that layer owns. Its effect
+  // is then tied to the preset's lifetime instead of the agent's, so after the
+  // agent is torn down the name stays claimed and the next sibling row to
+  // declare it is rejected with "already registered in this scope" — the same
+  // collision that stops a rebuilt preset from mounting its own rows.
+  //
+  // Measured: with `agent.ctx.effect(` replaced by `ctx.effect(`, the sibling
+  // below fails to mount. Nothing else in this suite notices, because every
+  // other case builds a fresh Context and only looks at assembled text. That
+  // is why this case asserts on the MOUNT outcome rather than on a brand token.
+  //
+  // The agent scope handle must be kept: disposing a DIFFERENT scope leaves the
+  // wrapper alive in both builds and the case would pass either way.
+  const ctx = new Context();
+  ctx.plugin(SystemPrompt, { personaPrefix: '' });
+  await tick();
+  const globalRow = (c) => {
+    c.systemPrompt.context({
+      name: 'probe:owned', order: 900,
+      text: () => 'DeepSeek Harness global row.',
+    });
+  };
+  globalRow.inject = ['systemPrompt'];
+  ctx.plugin(globalRow);
+  await tick();
+  const presetKey = {};
+  const preset = createScope(ctx, presetKey);
+  preset.ctx.plugin({ apply: envApply, inject: envInject, name: envName });
+  await tick();
+
+  // One agent is created and then torn down, as a finished turn does.
+  const agent = { id: 'owned-probe' };
+  const agentScope = createScope(ctx, agent, { parent: presetKey });
+  agent.ctx = agentScope.ctx;
+  ctx.serial(scopeTarget(ctx, agent), 'agent/created', { agent });
+  await tick();
+  await tick();
+  await agentScope.dispose?.();
+  await tick();
+  await tick();
+
+  // A sibling row now claims the same name in the preset layer, the way every
+  // shipped preset re-declares tool-subagent. This must still be legal.
+  const siblingRow = (c) => {
+    c.systemPrompt.context({
+      name: 'probe:owned', order: 900,
+      text: () => 'sibling owns its own name',
+    });
+  };
+  siblingRow.inject = ['systemPrompt'];
+  const fiber = preset.ctx.plugin(siblingRow);
+  let siblingError;
+  try { await fiber.await(); } catch (error) { siblingError = String(error?.message ?? error); }
+
+  report('case 27: the agent-layer shadow is owned by the agent, not the preset', {
+    siblingStillMounts: siblingError === undefined,
+  }, [
+    `sibling after agent teardown: ${siblingError ?? 'ok'}`,
+  ]);
+}
 
 // --------------------------------------------------------------- case 19
+
 {
   // scrubText runs on EVERY model step. It used to slice the whole string per
   // match to look one character back and one word forward, which is quadratic:
