@@ -158,7 +158,7 @@ diagnostic naming the missing piece — the profile still boots.
 `verify.mjs` mounts the real prompt, tools, executor and agent packages, opens a preset
 scope, chains an agent scope beneath it, then follows the loop's real order — assemble,
 refresh, render, resolve tools, run the pre-step chain, dispatch a tool call — and
-asserts on exact substrings across twenty-six cases. Exit code 0 means all pass.
+asserts on exact substrings across twenty-eight cases. Exit code 0 means all pass.
 
 ```sh
 node verify.mjs            # or: node verify.mjs <path-to-dsh-installation>
@@ -172,11 +172,16 @@ identical, a PTC (`parent`-bearing) sub-call left raw, a synthetic `isError` res
 given a `value`, and an inner listener's own decision left alone.
 
 **Run the mutation tests after any change**: dropping `{prepend:true}` must fail case 6,
-and disabling the context shadow must fail case 4. In the tool-result layer every guard
-is pinned the same way — `content` instead of `value`, no `PATH_LIKE` bail, no compound
-parenthetical pair, an unconditional new value, no `exec.parent` bail, and no `isError`
-bail each fail case 24 on a different named check. A suite that always passes is not a
-suite.
+and removing the `agent/created` context shadow must fail cases **1, 2, 4, 8 and 23**
+(cases 1 and 2 print under their labels, not their numbers, so grep for `ASSERTION:
+FAIL`). Two guards are pinned by a single case each, and both are invisible in the
+assembled text: deleting the mount-time `rescanContexts()` fails **case 26 only**, and
+moving the shadow from `agent.ctx.effect(` to `ctx.effect(` fails **case 27 only** —
+which is why those assertions land on `refreshContext()` and on the **mount outcome**
+instead of on a brand token. In the tool-result layer every guard is pinned the same
+way — `content` instead of `value`, no `PATH_LIKE` bail, no compound parenthetical pair,
+an unconditional new value, no `exec.parent` bail, and no `isError` bail each fail case
+24 on a different named check. A suite that always passes is not a suite.
 
 ## Limits
 
