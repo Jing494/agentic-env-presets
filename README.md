@@ -369,6 +369,20 @@ mode where upgrading the engine forces upgrading the plugin first. Instead:
 > `dsh-tool-registry-*` package names directly, so an older engine needs the
 > matching older scripts. 1.4.0 was **not** executed against an old engine.
 
+Concrete recommendation for older engines — pin the release that matched that
+engine generation instead of installing 1.4.0:
+
+| DSH engine | Install this version | Command |
+|---|---|---|
+| `0.3.0-rc.2` | `1.4.0` (this tree) | `dsh plugin --profile web add dsh-agentic-env-presets@1.4.0` |
+| `0.2.2-rc.3` – `0.2.2-rc.5` | `1.3.0` | `dsh plugin --profile web add dsh-agentic-env-presets@1.3.0` |
+| `0.1.7-rc.2` – `0.2.2-rc.2` (incl. `0.2.2-rc.1`) | `1.2.1` | `dsh plugin --profile web add dsh-agentic-env-presets@1.2.1` |
+| other prereleases (`0.2.3-alpha.*`, `0.3.0-alpha.*`, `0.3.0-rc.1`) | no dedicated release | regenerate the clones with `node gen-presets.mjs <that engine's presets dir>` and run that engine's matching verification |
+
+If the installed engine is not in this table, do not guess a version: check
+its `dsh-web-app/presets/standard.patch.yml` row names, regenerate the clones
+with `gen-presets.mjs`, and verify on that engine.
+
 If a future engine renames those sections, the bundle is **skipped at startup**
 with a diagnostic naming the missing piece, and the profile still boots — a bad
 bundle never takes the harness down with it.

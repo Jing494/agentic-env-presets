@@ -316,6 +316,18 @@ $DSH_HOME   DSH_ENV_PREFIX   __DSH_BOOT__   engines.dsh
 > `verify.mjs` / `probe-*.mjs` 也直接 import 0.3 的 `dsh-tool-registry-*` 包名，
 > 旧引擎需用对应旧版脚本；本次**没有**在旧引擎上实跑 1.4.0。
 
+老引擎的具体推荐安装版本（直接钉对应发布版，不要装 1.4.0）：
+
+| DSH 引擎 | 推荐安装版本 | 命令 |
+|---|---|---|
+| `0.3.0-rc.2` | `1.4.0`（本仓库版本） | `dsh plugin --profile web add dsh-agentic-env-presets@1.4.0` |
+| `0.2.2-rc.3` – `0.2.2-rc.5` | `1.3.0` | `dsh plugin --profile web add dsh-agentic-env-presets@1.3.0` |
+| `0.1.7-rc.2` – `0.2.2-rc.2`（含 `0.2.2-rc.1`） | `1.2.1` | `dsh plugin --profile web add dsh-agentic-env-presets@1.2.1` |
+| 其它预发布（`0.2.3-alpha.*`、`0.3.0-alpha.*`、`0.3.0-rc.1`） | 无专属发布 | 用 `node gen-presets.mjs <该引擎的 presets 目录>` 重新生成克隆，并在该引擎上跑对应验证 |
+
+不在表里的引擎不要猜版本：先看它的 `dsh-web-app/presets/standard.patch.yml`
+行名，再用 `gen-presets.mjs` 重生成克隆并在该引擎上验证。
+
 如果将来的引擎改掉了这些 section 名，bundle 会在**启动时被跳过**并打印诊断，明确指出
 缺了哪一块，而 profile 本身照常启动——坏 bundle 永远不会把 harness 一起带走。
 
