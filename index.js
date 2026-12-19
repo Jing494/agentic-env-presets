@@ -977,7 +977,13 @@ function shadowTools(ctx, state) {
         ...output === undefined ? {} : { output },
       };
       try {
-        const options = isToolRegistration(entry) && entry.when !== undefined ? { when: entry.when } : undefined;
+        // Old engines took a second options argument and the original code
+        // always passed an object (`{}` when `when` was absent); keep that
+        // exact call shape because 0.3 simply ignores the extra argument.
+        const oldRegistration = isToolRegistration(entry);
+        const options = oldRegistration
+          ? (entry.when === undefined ? {} : { when: entry.when })
+          : undefined;
         ctx.effect(
           () => (options === undefined ? tools.register(shadow) : tools.register(shadow, options)),
           'env-identity.shadow-tool()',

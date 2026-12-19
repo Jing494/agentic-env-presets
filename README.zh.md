@@ -17,7 +17,8 @@ description**、以及**每步注入的技能目录消息**。四类文本分属
 
 ## 安装
 
-要求 DSH 的提示词 API 与本 bundle 匹配——即 `0.1.7` 到 `0.3.x`（见
+要求 DSH 的提示词 API 与本 bundle 匹配——改写插件保留了 `0.1.7` 到 `0.3.x` 的
+接口兼容分支，但 **1.4.0 的预设克隆是按 `0.3.0-rc.2` 生成的**（见
 [兼容性](#兼容性)）。除此之外不需要任何东西：没有构建步骤、没有原生依赖、
 没有 post-install 脚本。
 
@@ -305,6 +306,15 @@ $DSH_HOME   DSH_ENV_PREFIX   __DSH_BOOT__   engines.dsh
   调用的 API（`getSectionOrder`、`getContextOrder`、`system-prompt/assemble`、
   `refreshContext`）从 `0.1.7` 一直到 `0.3.x` 都存在。本版对着已安装的
   `0.3.0-rc.2` 验证；更早版本验证过 `0.1.7-rc.2` 与 `0.2.2-rc.3`。
+
+> ⚠️ **注意：预设克隆是版本绑定的。** 1.4.0 的两份 `presets-*.patch.yml` 按
+> `0.3.0-rc.2` 官方声明生成，引用了 `dsh-tool-document`、`dsh-tool-cordis`、
+> `dsh-tool-registry-ptc` 等 0.3 才有的包名。直接把 1.4.0 装到 `0.2.x` / `0.1.x`
+> 上，预设行会解析失败（`index.js` 里的旧形状兼容分支救不了预设声明）；旧引擎请用
+> 当时对齐的发布版（如 1.3.0 适配 `0.2.2-rc.3`），或用
+> `node gen-presets.mjs <旧引擎的 presets 目录>` 重新生成克隆。1.4.0 的
+> `verify.mjs` / `probe-*.mjs` 也直接 import 0.3 的 `dsh-tool-registry-*` 包名，
+> 旧引擎需用对应旧版脚本；本次**没有**在旧引擎上实跑 1.4.0。
 
 如果将来的引擎改掉了这些 section 名，bundle 会在**启动时被跳过**并打印诊断，明确指出
 缺了哪一块，而 profile 本身照常启动——坏 bundle 永远不会把 harness 一起带走。

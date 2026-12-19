@@ -22,8 +22,10 @@ see [How the trick works](#how-the-trick-works).
 
 ## Install
 
-Requires a DSH whose prompt API matches this bundle — `0.1.7` through `0.3.x`
-(see [Compatibility](#compatibility)). Nothing else is needed: no build step, no
+Requires a DSH whose prompt API matches this bundle — the rewriter keeps
+branches for `0.1.7` through `0.3.x`, while the 1.4.0 preset clones are
+generated for `0.3.0-rc.2` (see [Compatibility](#compatibility)). Nothing else
+is needed: no build step, no
 native dependency, no post-install script.
 
 ### From the plugin page (GUI)
@@ -354,6 +356,18 @@ mode where upgrading the engine forces upgrading the plugin first. Instead:
   `getContextOrder`, `system-prompt/assemble`, `refreshContext`) exist from
   `0.1.7` through `0.3.x`. This release was verified against the installed
   `0.3.0-rc.2`; earlier runs covered `0.1.7-rc.2` and `0.2.2-rc.3`.
+
+> ⚠️ **The preset clones are version-bound.** In 1.4.0, both
+> `presets-*.patch.yml` files are generated from the `0.3.0-rc.2` shipped
+> declarations and name packages that only exist in 0.3 (`dsh-tool-document`,
+> `dsh-tool-cordis`, `dsh-tool-registry-ptc`, …). Installing 1.4.0 on a
+> `0.2.x` / `0.1.x` engine leaves unresolved preset rows — the old-shape
+> compatibility branches in `index.js` cannot rescue the preset declarations.
+> Use the release that matched that engine (1.3.0 for `0.2.2-rc.3`), or
+> regenerate both clones with `node gen-presets.mjs <that engine's presets dir>`.
+> 1.4.0's `verify.mjs` / `probe-*.mjs` also import the 0.3
+> `dsh-tool-registry-*` package names directly, so an older engine needs the
+> matching older scripts. 1.4.0 was **not** executed against an old engine.
 
 If a future engine renames those sections, the bundle is **skipped at startup**
 with a diagnostic naming the missing piece, and the profile still boots — a bad

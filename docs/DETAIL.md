@@ -153,6 +153,14 @@ manifest deliberately declares **no `engines.dsh`**. The shipped sections
 compatibility branches for both the pre-0.3 section map and the 0.3 registration-array
 shape, and for both the old `tools.view()` and the 0.3 root-registry layer model.
 
+Note that the **preset clones are version-bound**: 1.4.0 generates both patches from the
+`0.3.0-rc.2` shipped declarations and names packages that only exist in 0.3
+(`dsh-tool-document`, `dsh-tool-cordis`, `dsh-tool-registry-ptc`, …), so installing
+them on an older engine leaves unresolved preset rows. Use the release matching that
+engine, or regenerate the clones with `gen-presets.mjs` against its shipped presets; the
+1.4.0 verification scripts also import the 0.3 package names and were not run on an old
+engine.
+
 If a future engine renames those sections, the bundle is **skipped at startup** with a
 diagnostic naming the missing piece — the profile still boots.
 
