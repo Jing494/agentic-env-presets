@@ -316,14 +316,16 @@ $DSH_HOME   DSH_ENV_PREFIX   __DSH_BOOT__   engines.dsh
 > `verify.mjs` / `probe-*.mjs` 也直接 import 0.3 的 `dsh-tool-registry-*` 包名，
 > 旧引擎需用对应旧版脚本；本次**没有**在旧引擎上实跑 1.4.0。
 
-老引擎的具体推荐安装版本（直接钉对应发布版，不要装 1.4.0）：
+老引擎的具体推荐安装版本（按**预设行**匹配，不是按版本号猜；已把各引擎的
+`@deepseek-ai/dsh-web-app` 预设包下载解包，并与所有 git tag 的 plugins 数组逐一比对）：
 
-| DSH 引擎 | 推荐安装版本 | 命令 |
+| DSH 引擎 | 推荐安装版本 | 事实依据 |
 |---|---|---|
-| `0.3.0-rc.2` | `1.4.0`（本仓库版本） | `dsh plugin --profile web add dsh-agentic-env-presets@1.4.0` |
-| `0.2.2-rc.3` – `0.2.2-rc.5` | `1.3.0` | `dsh plugin --profile web add dsh-agentic-env-presets@1.3.0` |
-| `0.1.7-rc.2` – `0.2.2-rc.2`（含 `0.2.2-rc.1`） | `1.2.1` | `dsh plugin --profile web add dsh-agentic-env-presets@1.2.1` |
-| 其它预发布（`0.2.3-alpha.*`、`0.3.0-alpha.*`、`0.3.0-rc.1`） | 无专属发布 | 用 `node gen-presets.mjs <该引擎的 presets 目录>` 重新生成克隆，并在该引擎上跑对应验证 |
+| `0.3.0-alpha.1` – `0.3.0-rc.2` | `1.4.0`（本仓库版本） | 预设行与 `0.3.0-alpha.1` / `0.3.0-rc.1` / `0.3.0-rc.2` 一致；**运行时只在已安装的 `0.3.0-rc.2` 上实跑过**（verify 30/30 + probes）。v1.4.0 尚未 tag/发布，当前安装请用 `link:<绝对路径>` 或 GitHub URL，npm 上的 `@1.4.0` 还解析不到 |
+| `0.2.2-rc.2` – `0.2.2-rc.5` | `1.3.0` | 预设行与这四个引擎 tarball 逐一完全一致（这四份官方预设本身逐字节相同）；原始运行时验证在 `0.2.2-rc.3` |
+| `0.2.2-rc.1` | `1.2.1`（`1.2.0` / `1.1.1` 同预设） | 预设行与 `0.2.2-rc.1` 逐一一致 |
+| `0.1.7-rc.2` | 没有找到匹配的已发布 tag | 旧 README 声称插件 API 在 `0.1.7-rc.2` 上测过，但没有哪个 tag 的预设行与它一致（它含 `dsh-tool-subagent-control/list-agents`、`dsh-tool-ralph`，后续版本已无）；需用 `gen-presets.mjs` 对该引擎重新生成克隆 |
+| 其它预发布（`0.2.3-alpha.1`、`0.2.3-alpha.2` 等） | 无匹配 tag | 用 `node gen-presets.mjs <该引擎的 presets 目录>` 重新生成克隆，并在该引擎上跑对应验证 |
 
 不在表里的引擎不要猜版本：先看它的 `dsh-web-app/presets/standard.patch.yml`
 行名，再用 `gen-presets.mjs` 重生成克隆并在该引擎上验证。

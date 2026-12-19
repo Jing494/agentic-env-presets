@@ -369,15 +369,18 @@ mode where upgrading the engine forces upgrading the plugin first. Instead:
 > `dsh-tool-registry-*` package names directly, so an older engine needs the
 > matching older scripts. 1.4.0 was **not** executed against an old engine.
 
-Concrete recommendation for older engines — pin the release that matched that
-engine generation instead of installing 1.4.0:
+Concrete recommendation for older engines — pin the release whose **preset
+rows** match that engine generation instead of installing 1.4.0. The table was
+checked by unpacking each engine's `@deepseek-ai/dsh-web-app` presets and
+comparing the plugin arrays with every git tag:
 
-| DSH engine | Install this version | Command |
+| DSH engine | Install this version | Evidence |
 |---|---|---|
-| `0.3.0-rc.2` | `1.4.0` (this tree) | `dsh plugin --profile web add dsh-agentic-env-presets@1.4.0` |
-| `0.2.2-rc.3` – `0.2.2-rc.5` | `1.3.0` | `dsh plugin --profile web add dsh-agentic-env-presets@1.3.0` |
-| `0.1.7-rc.2` – `0.2.2-rc.2` (incl. `0.2.2-rc.1`) | `1.2.1` | `dsh plugin --profile web add dsh-agentic-env-presets@1.2.1` |
-| other prereleases (`0.2.3-alpha.*`, `0.3.0-alpha.*`, `0.3.0-rc.1`) | no dedicated release | regenerate the clones with `node gen-presets.mjs <that engine's presets dir>` and run that engine's matching verification |
+| `0.3.0-alpha.1` – `0.3.0-rc.2` | `1.4.0` (this tree) | preset rows match `0.3.0-alpha.1` / `0.3.0-rc.1` / `0.3.0-rc.2`; **runtime executed only on installed `0.3.0-rc.2`** (30/30 verify + probes). Until v1.4.0 is tagged/published, install with `link:<absolute path>` or the GitHub URL — `@1.4.0` from npm will not resolve yet |
+| `0.2.2-rc.2` – `0.2.2-rc.5` | `1.3.0` | preset rows match all four engine tarballs exactly (the four shipped preset pairs are byte-identical); original runtime verification was on `0.2.2-rc.3` |
+| `0.2.2-rc.1` | `1.2.1` (also `1.2.0` / `1.1.1`) | preset rows match `0.2.2-rc.1` exactly |
+| `0.1.7-rc.2` | no matching published tag found | an old README claimed plugin-API testing on `0.1.7-rc.2`, but no tag's preset rows match its shipped presets (which include `dsh-tool-subagent-control/list-agents` and `dsh-tool-ralph`, absent from later releases); regenerate clones with `gen-presets.mjs` for that engine |
+| other prereleases (`0.2.3-alpha.1`, `0.2.3-alpha.2`, …) | no matching tag | regenerate the clones with `node gen-presets.mjs <that engine's presets dir>` and run that engine's matching verification; `@0.2.3-alpha` does not match any tag either |
 
 If the installed engine is not in this table, do not guess a version: check
 its `dsh-web-app/presets/standard.patch.yml` row names, regenerate the clones
