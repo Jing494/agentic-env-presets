@@ -12,7 +12,7 @@ creating a new session. Existing sessions keep the preset they started with.
 Pick one of these — no build step, no native dependency, no install script.
 
 ```sh
-# from npm (recommended) — pinned form: dsh-agentic-env-presets@1.3.0
+# from npm (recommended) — pinned form: dsh-agentic-env-presets@1.4.0
 dsh plugin --profile web add dsh-agentic-env-presets
 
 # from GitHub (tracks the default branch, includes unreleased commits)
@@ -23,7 +23,7 @@ dsh plugin --profile web add link:/path/to/agentic-env-presets
 ```
 
 Or use the install box on this page. It takes exactly three shapes: the **npm
-package name** (`dsh-agentic-env-presets`, optionally `@1.3.0`), a **GitHub
+package name** (`dsh-agentic-env-presets`, optionally `@1.4.0`), a **GitHub
 repository URL** (`https://github.com/Jing494/agentic-env-presets`), or an
 **absolute local directory path**.
 
@@ -67,9 +67,10 @@ Seven layers, in priority order:
    current provider per call rather than closing over it, or a provider disposed and
    re-registered under the same name would never reach the model.
 4. **Shadow tool descriptions** — inherited tools are re-registered under their own
-   name, and tools declared in the preset's **own** layer are rewritten in place,
-   because `tools.view()` without a scope reports the *global* view (empty in a
-   deployment that disables its tool rows globally and re-declares them per preset).
+   name, and tools declared in the preset's **own** layer are rewritten in place.
+   DSH 0.3 removed `tools.view()` and made tool executors root registries (a PTC
+   root exposes only `run_code`), so the plugin enumerates the scoped registry layers
+   itself while keeping the old `view()` path as a fallback for pre-0.3 engines.
    All three documentation surfaces are rewritten: the top-level `description`, the
    nested `description`/`title` inside `parameters`, **and the same fields inside
    `output.schema`** (`enum`/`default`/property names stay untouched, since they are
@@ -78,8 +79,8 @@ Seven layers, in priority order:
 5. **Rewrite a `complete: true` prompt** — such a section is restored by
    `assemble()` *after* the waterfall, from the pre-waterfall snapshot, as the entire
    prompt, so none of the four layers above can reach it. An ancestor-layer section is
-   shadowed by name (keeping `complete`); a section in **this preset's own** layer
-   cannot be re-registered at all, so the object's text is rewritten **in place**
+   shadowed by a tracked twin (keeping `complete`, and following source replacement or
+   disposal); a section in **this preset's own** layer is rewritten **in place**
    (after checking it is neither frozen nor shared, and restored on unload).
 6. **Scrub what is left** — a `system-prompt/assemble` fallback, plus an outermost
    (`{prepend:true}`) `agent/pre-step` listener that rewrites the skill-catalog message.
@@ -147,18 +148,20 @@ tools (that is the call surface).
 manifest deliberately declares **no `engines.dsh`**. The shipped sections
 (`harness:identity`, `harness:source`, `app:web-surface`) and the prompt API
 (`getSectionOrder`, `getContextOrder`, `system-prompt/assemble`) are present from
-`0.1.7` through `0.2.x`, so the bundle loads across the whole range instead of being
-rejected the moment the engine moves past `0.2.5`.
+`0.1.7` through `0.3.x`. This release was verified against the installed
+`0.3.0-rc.2`; earlier releases verified `0.1.7-rc.2` and `0.2.2-rc.3`. The plugin keeps
+compatibility branches for both the pre-0.3 section map and the 0.3 registration-array
+shape, and for both the old `tools.view()` and the 0.3 root-registry layer model.
 
 If a future engine renames those sections, the bundle is **skipped at startup** with a
 diagnostic naming the missing piece — the profile still boots.
 
 ## Verification
 
-`verify.mjs` mounts the real prompt, tools, executor and agent packages, opens a preset
+`verify.mjs` mounts the real prompt, tools, registry and agent packages, opens a preset
 scope, chains an agent scope beneath it, then follows the loop's real order — assemble,
 refresh, render, resolve tools, run the pre-step chain, dispatch a tool call — and
-asserts on exact substrings across twenty-eight cases. Exit code 0 means all pass.
+asserts on exact substrings across thirty cases. Exit code 0 means all pass.
 
 ```sh
 node verify.mjs            # or: node verify.mjs <path-to-dsh-installation>
@@ -169,7 +172,10 @@ the brand), after `refreshContext()`, tool schemas, the skill catalog (which mus
 **actually rewritten**), and identifier safety. Cases 24 and 25 cover the tool-result
 layer: a real dispatch whose `value` is scrubbed while `path` and the counts stay byte
 identical, a PTC (`parent`-bearing) sub-call left raw, a synthetic `isError` result never
-given a `value`, and an inner listener's own decision left alone.
+given a `value`, and an inner listener's own decision left alone. Case 28 compares both
+preset clones with the installed official declarations (every plugin row verbatim, every
+package resolvable); case 29 covers a complete-section twin tracking source replacement
+and disposal.
 
 **Run the mutation tests after any change**: dropping `{prepend:true}` must fail case 6,
 and removing the `agent/created` context shadow must fail cases **1, 2, 4, 8 and 23**

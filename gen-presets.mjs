@@ -25,14 +25,14 @@ const specs = [
   {
     src: 'standard.patch.yml', out: 'presets-standard.patch.yml',
     oldRowId: 'preset-standard', newRowId: 'preset-standard-env',
-    oldPresetId: 'standard', newPresetId: 'standard-env', shippedOrder: 1, order: 11,
+    oldPresetId: 'standard', newPresetId: 'standard-env', order: 11,
     name: '标准模式（中性环境）',
     desc: '与标准模式的工具和策略完全一致，只把系统提示词里的产品名说明换成中性的「agent 编码环境」。',
   },
   {
     src: 'ptc.patch.yml', out: 'presets-ptc.patch.yml',
     oldRowId: 'preset-ptc', newRowId: 'preset-ptc-env',
-    oldPresetId: 'ptc', newPresetId: 'ptc-env', shippedOrder: 2, order: 12,
+    oldPresetId: 'ptc', newPresetId: 'ptc-env', order: 12,
     name: 'PTC 模式（中性环境）',
     desc: '与 PTC 模式的工具和策略完全一致（run_code 单入口），只把系统提示词里的产品名说明换成中性的「agent 编码环境」。',
   },
@@ -49,8 +49,11 @@ for (const s of specs) {
   if (!text.includes(`- id: ${s.oldRowId}\n`)) throw new Error(`row id not found in ${s.src}`);
   text = text.replace(`- id: ${s.oldRowId}\n`, `- id: ${s.newRowId}\n`);
 
-  const oldMeta = `        id: ${s.oldPresetId}\n        order: ${s.shippedOrder}\n`;
-  if (!text.includes(oldMeta)) throw new Error(`preset metadata not found in ${s.src}`);
+  // The shipped order changes between releases (ptc is 3 in 0.3.0-rc.2, was
+  // 2 earlier), so match whatever order the shipped file declares instead of
+  // pinning a release-specific number in this generator.
+  const oldMeta = new RegExp(`        id: ${s.oldPresetId}\n        order: \\d+\n`);
+  if (!oldMeta.test(text)) throw new Error(`preset metadata not found in ${s.src}`);
   text = text.replace(
     oldMeta,
     `        id: ${s.newPresetId}\n        order: ${s.order}\n        name: ${s.name}\n        description: ${s.desc}\n`,

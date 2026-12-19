@@ -33,11 +33,16 @@ const DSH = locateDsh();
 const dshRequire = createRequire(path.join(DSH, 'package.json'));
 const importFromDsh = (spec) => import(pathToFileURL(dshRequire.resolve(spec)).href);
 
-const { Context } = await importFromDsh('@deepseek-ai/cordis');
+const { Context, Service } = await importFromDsh('@deepseek-ai/cordis');
 const SystemPrompt = (await importFromDsh('@deepseek-ai/dsh-system-prompt')).default;
 const ToolsService = (await importFromDsh('@deepseek-ai/dsh-tools')).default;
-const NativeExecutor = await importFromDsh('@deepseek-ai/dsh-tool-executor-native');
+const NativeExecutor = await importFromDsh('@deepseek-ai/dsh-tool-registry-native');
 const { createScope, scopeOf } = await importFromDsh('@deepseek-ai/dsh-scope');
+
+class ProjectionsStub extends Service {
+  constructor(ctx) { super(ctx, 'sessionProjections'); }
+  register(def) { return { stateOf: () => def.init() }; }
+}
 
 const tick = () => new Promise((r) => setTimeout(r, 80));
 const hasBrand = (s) => [/DeepSeek Harness/, /\bDSH\b/].some((re) => re.test(s ?? ''));
@@ -66,12 +71,10 @@ const shim = {
     const scope = scopeOf(ctx);
     const seen = new Set();
     const pass = () => {
-      for (const [name, registration] of tools.view().registrations) {
-        const def = registration.definition;
-        if (!hasBrand(def.description) || seen.has(name)) continue;
-        seen.add(name);
-        ctx.effect(() => tools.register({ ...def, description: scrub(def.description) },
-          registration.when === undefined ? {} : { when: registration.when }), `shadow ${name}`);
+      for (const def of tools.getAll(scope)) {
+        if (!hasBrand(def.description) || seen.has(def.name)) continue;
+        seen.add(def.name);
+        ctx.effect(() => tools.register({ ...def, description: scrub(def.description) }), `shadow ${def.name}`);
       }
     };
     pass();
@@ -81,6 +84,7 @@ const shim = {
 
 const ctx = new Context();
 ctx.plugin(SystemPrompt, { personaPrefix: '' });
+ctx.plugin(ProjectionsStub);
 ctx.plugin(ToolsService);
 await tick();
 ctx.plugin(NativeExecutor);
@@ -95,8 +99,8 @@ await tick();
 const plain = {};
 createScope(ctx, plain, { parent: presetKey });
 await tick();
-const plainView = ctx.tools.view(plain);
-console.log('plain agent plugin_manager:', JSON.stringify(plainView.visible.get('plugin_manager')?.description));
+const plainDef = ctx.tools.get('plugin_manager', plain);
+console.log('plain agent plugin_manager:', JSON.stringify(plainDef?.description));
 
 // A CHILD agent of the same preset that denies plugin_manager, like a subagent
 // composition's toolFilter does.
@@ -109,10 +113,9 @@ const restrictor = {
 childScope.ctx.plugin(restrictor);
 await tick();
 
-const childView = ctx.tools.view(child);
-const stillVisible = childView.visible.has('plugin_manager');
+const stillVisible = ctx.tools.get('plugin_manager', child) !== undefined;
 console.log('child agent plugin_manager visible:', stillVisible);
-console.log('child agent read visible:', childView.visible.has('read'));
+console.log('child agent read visible:', ctx.tools.get('read', child) !== undefined);
 
 if (stillVisible) {
   console.log('\nRESULT: shadow RESURRECTS a restricted tool -> do not ship this design as-is');

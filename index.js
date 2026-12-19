@@ -61,6 +61,106 @@ const IDENTITY_SECTION = 'harness:identity';
 const IDENTITY_ORDER = -1000;
 
 /**
+ * Read prompt-section definitions across the two registry shapes:
+ *   - 0.3.x stores `Map<name, SectionRegistration[]>`, each entry carrying
+ *     `{ definition }` (and possibly `disposedAt`);
+ *   - older releases stored `Map<name, PromptSection>` directly.
+ * These helpers keep the plugin working on both without branching everywhere.
+ */
+function sectionDefinitionOf(entry) {
+  return entry !== null && typeof entry === 'object'
+    && entry.definition !== null && typeof entry.definition === 'object'
+    && typeof entry.definition.name === 'string'
+    ? entry.definition
+    : entry;
+}
+function sectionRegistrationsOf(layer, name) {
+  let raw;
+  try { raw = layer?.sections?.get?.(name); } catch { return []; }
+  if (raw === undefined || raw === null) return [];
+  return Array.isArray(raw) ? raw : [raw];
+}
+function forEachSectionDefinition(layer, visit) {
+  if (layer === undefined || layer === null) return;
+  let entries;
+  try { entries = layer.sections?.entries?.(); } catch { return; }
+  if (entries === undefined) return;
+  for (const [name, raw] of entries) {
+    const list = Array.isArray(raw) ? raw : [raw];
+    for (const entry of list) {
+      const definition = sectionDefinitionOf(entry);
+      if (definition !== undefined && definition !== null) visit(name, definition);
+    }
+  }
+}
+
+/** Unwrap a tool registry entry: old layers hold registrations, 0.3 holds definitions. */
+function isToolRegistration(entry) {
+  return entry !== null && typeof entry === 'object'
+    && entry.definition !== null && typeof entry.definition === 'object'
+    && typeof entry.definition.name === 'string'
+    && entry.name === undefined;
+}
+function toolDefinitionOf(entry) {
+  return isToolRegistration(entry) ? entry.definition : entry;
+}
+function toolCandidateDefinitions(candidate) {
+  if (candidate === undefined || candidate === null) return [];
+  if (Array.isArray(candidate.definitions)) return candidate.definitions;
+  return [candidate];
+}
+
+/**
+ * Enumerate the tools a scope sees as [name, entry] pairs.
+ *
+ * Older `ToolsService` exposed `view(scope)`; 0.3 removed it and made each
+ * layer carry its own definitions. Rebuild the same nearest-scope resolution
+ * from `layers` so the scrub still works without public registration listings.
+ */
+function visibleToolEntries(tools, scope) {
+  if (typeof tools.view === 'function') {
+    const view = tools.view(scope);
+    return [...(view?.registrations?.entries?.() ?? [])];
+  }
+  const layers = tools.layers;
+  if (layers === undefined || layers === null) return [];
+  const chain = typeof layers.chainLayers === 'function' ? layers.chainLayers(scope) : [];
+  const own = typeof layers.peek === 'function' ? layers.peek(scope) : undefined;
+  const collect = (layer) => {
+    if (layer === undefined || layer === null) return new Map();
+    if (typeof layer.candidates === 'function') {
+      const out = new Map();
+      try {
+        for (const [name, candidate] of layer.candidates(scope)) {
+          const definitions = toolCandidateDefinitions(candidate);
+          if (definitions.length > 0) out.set(name, definitions[0]);
+        }
+      } catch { /* unattachable layer */ }
+      return out;
+    }
+    if (layer.tools !== undefined) {
+      try { return new Map(layer.tools.entries()); } catch { return new Map(); }
+    }
+    return new Map();
+  };
+  const inherited = collect(layers.global);
+  for (const layer of chain) {
+    if (layer === own) continue;
+    for (const [name, entry] of collect(layer)) inherited.set(name, entry);
+  }
+  const visible = new Map();
+  const layersForAdmission = [layers.global, ...chain];
+  for (const [name, entry] of inherited) {
+    const admitted = layersForAdmission.every((layer) => (
+      typeof layer?.admits !== 'function' || layer.admits(name)
+    ));
+    if (admitted) visible.set(name, entry);
+  }
+  for (const [name, entry] of collect(own)) visible.set(name, entry);
+  return [...visible.entries()];
+}
+
+/**
  * Section/context names registered by `@deepseek-ai/dsh-harness-dev-context`.
  * `getSectionOrder` / `getContextOrder` are queried at mount time; the
  * fallbacks match SECTION_ORDERS / CONTEXT_ORDERS in this DSH release.
@@ -441,7 +541,9 @@ function ownLayerOf(prompt, state) {
     const mine = state?.identity;
     if (mine === undefined) return undefined;
     for (const layer of scoped.values()) {
-      if (layer.sections.get(IDENTITY_SECTION) === mine) return layer;
+      for (const entry of sectionRegistrationsOf(layer, IDENTITY_SECTION)) {
+        if (sectionDefinitionOf(entry) === mine) return layer;
+      }
     }
   } catch { /* fall through */ }
   return undefined;
@@ -465,7 +567,9 @@ function ownScopeKeyOf(prompt, state) {
     const mine = state?.identity;
     if (mine === undefined) return undefined;
     for (const [key, layer] of scoped.entries()) {
-      if (layer.sections.get(IDENTITY_SECTION) === mine) return key;
+      for (const entry of sectionRegistrationsOf(layer, IDENTITY_SECTION)) {
+        if (sectionDefinitionOf(entry) === mine) return key;
+      }
     }
   } catch { /* fall through */ }
   return undefined;
@@ -724,15 +828,20 @@ function scrubSchemaDocs(value, rewrite) {
  *
  * @returns `undefined` on success, or a short reason why it refused.
  */
-function patchToolInPlace(ctx, state, name, registration, rewrite) {
-  const definition = registration.definition;
+function patchToolInPlace(ctx, state, name, entry, rewrite) {
+  const definition = toolDefinitionOf(entry);
+  if (definition === null || definition === undefined || typeof definition !== 'object') {
+    return 'tool entry has no definition';
+  }
   if (Object.isFrozen(definition)) return 'definition object is frozen';
   // Identity check across every layer: a shared definition must not be edited.
   try {
     let seen = 0;
     const count = (layer) => {
       try {
-        for (const candidate of layer.tools.values()) if (candidate.definition === definition) seen++;
+        for (const candidate of layer.tools.values()) {
+          if (toolDefinitionOf(candidate) === definition) seen++;
+        }
       } catch { /* unattachable layer */ }
     };
     const layers = ctx.get('tools')?.layers;
@@ -799,81 +908,93 @@ function patchToolInPlace(ctx, state, name, registration, rewrite) {
  * transport and is never registered here.
  */
 function shadowTools(ctx, state) {
-  // `ctx.get()` rather than `ctx.tools`: the plugin declares only
-  // `systemPrompt`, and reading an undeclared service through the property
-  // accessor throws ("cannot get property ... without inject"). A deployment
-  // without the tools service must degrade to a no-op, not fail the preset.
-  const tools = ctx.get('tools');
-  if (tools === undefined) return;
-  const rewrite = (text) => scrubText(text, state.replacements, state.bareToken);
+  if (state.scanningTools) return;
+  state.scanningTools = true;
+  try {
+    // `ctx.get()` rather than `ctx.tools`: the plugin declares only
+    // `systemPrompt`, and reading an undeclared service through the property
+    // accessor throws ("cannot get property ... without inject"). A deployment
+    // without the tools service must degrade to a no-op, not fail the preset.
+    const tools = ctx.get('tools');
+    if (tools === undefined) return;
+    const rewrite = (text) => scrubText(text, state.replacements, state.bareToken);
 
-  // Which tools can be shadowed by RE-REGISTERING under the same name?
-  //
-  // Only the ones this scope inherits. The deployment this package ships for
-  // disables every tool row globally and re-declares them inside each preset
-  // (`tool-bash`, `tool-fs`, ...), so the tools the model actually gets are
-  // registered in the PRESET layer — the very layer this plugin registers
-  // into. `tools.view()` with no scope reports the GLOBAL view, which in that
-  // deployment is empty: every tool description kept its brand text
-  // (measured: `probe_tool` stayed "Export the DSH Web UI DOM snapshot.").
-  //
-  // So: shadow the inherited (global + ancestor) tools by re-registration, and
-  // handle our own layer's tools by rewriting the registration in place, which
-  // is the only mechanism that can win there.
-  const own = tools.layers?.peek?.(state.scope);
-  const view = tools.view(state.scope);
-  for (const [name, registration] of view.registrations) {
-    // Track the REGISTRATION OBJECT, not the name: a tool disposed and
-    // re-registered under the same name carries different documentation, and
-    // skipping by name would leave its brand text unshadowed.
-    if (name === 'run_code' || state.tools.get(name) === registration) continue;
-    // A tool registered in OUR OWN layer: re-registering the name here throws,
-    // so the scrub has to edit the definition the registry already holds.
-    if (own !== undefined && own.tools.get(name) === registration) {
-      state.tools.set(name, registration);
-      patchToolInPlace(ctx, state, name, registration, rewrite);
-      continue;
-    }
-    const definition = registration.definition;
-    const description = typeof definition.description === 'string' ? definition.description : '';
-    const scrubbedDescription = rewrite(description);
-    const parameters = definition.parameters === undefined
-      ? undefined
-      : scrubSchemaDocs(definition.parameters, rewrite);
-    const parametersChanged = parameters !== undefined
-      && JSON.stringify(parameters) !== JSON.stringify(definition.parameters);
-    // A tool's OUTPUT schema is a third documentation surface. `dsh-tools`
-    // never shows it to the model, but the PTC executor's `renderSdk()` feeds
-    // `definition.output.schema` straight into its `tools:sdk` section, where
-    // `renderType()` emits every nested `description` as a `#` comment. Verified
-    // against `renderToolsSdkPy()`: without this, a branded output field lands
-    // verbatim in the prompt. Scrubbed here for every executor, harmlessly.
-    const output = definition.output !== undefined
-      && definition.output.schema !== undefined
-      ? { ...definition.output, schema: scrubSchemaDocs(definition.output.schema, rewrite) }
-      : definition.output;
-    const outputChanged = output !== definition.output
-      && JSON.stringify(output) !== JSON.stringify(definition.output);
-    if (scrubbedDescription === description && !parametersChanged && !outputChanged) {
-      // Nothing to rewrite: leave the original registration in place.
-      state.tools.set(name, registration);
-      continue;
-    }
-    state.tools.set(name, registration);
-    try {
-      ctx.effect(() => tools.register({
+    // Which tools can be shadowed by RE-REGISTERING under the same name?
+    //
+    // Only the ones this scope inherits. The deployment this package ships for
+    // disables every tool row globally and re-declares them inside each preset
+    // (`tool-bash`, `tool-fs`, ...), so the tools the model actually gets are
+    // registered in the PRESET layer — the very layer this plugin registers
+    // into. A plain global view would be empty in that deployment, leaving
+    // every tool description branded.
+    //
+    // So: shadow the inherited (global + ancestor) tools by re-registration, and
+    // handle our own layer's tools by rewriting the definition in place, which
+    // is the only mechanism that can win there.
+    const own = tools.layers?.peek?.(state.scope);
+    for (const [name, entry] of visibleToolEntries(tools, state.scope)) {
+      // Track the ENTRY OBJECT, not the name: a tool disposed and
+      // re-registered under the same name carries different documentation, and
+      // skipping by name would leave its brand text unshadowed.
+      if (name === 'run_code' || state.tools.get(name) === entry) continue;
+      const definition = toolDefinitionOf(entry);
+      if (definition === undefined || definition === null) continue;
+      // A tool registered in OUR OWN layer: re-registering the name here throws,
+      // so the scrub has to edit the definition the registry already holds.
+      const ownEntry = own?.tools?.get?.(name);
+      if (own !== undefined && ownEntry !== undefined && ownEntry === entry) {
+        state.tools.set(name, entry);
+        patchToolInPlace(ctx, state, name, entry, rewrite);
+        continue;
+      }
+      const description = typeof definition.description === 'string' ? definition.description : '';
+      const scrubbedDescription = rewrite(description);
+      const parameters = definition.parameters === undefined
+        ? undefined
+        : scrubSchemaDocs(definition.parameters, rewrite);
+      const parametersChanged = parameters !== undefined
+        && JSON.stringify(parameters) !== JSON.stringify(definition.parameters);
+      // A tool's OUTPUT schema is another documentation surface: PTC's
+      // `renderSdk()` feeds `definition.output.schema` into `tools:sdk` and
+      // emits every nested `description` as a JSDoc comment. Scrubbed here
+      // for every executor, harmlessly.
+      const output = definition.output !== undefined
+        && definition.output.schema !== undefined
+        ? { ...definition.output, schema: scrubSchemaDocs(definition.output.schema, rewrite) }
+        : definition.output;
+      const outputChanged = output !== definition.output
+        && JSON.stringify(output) !== JSON.stringify(definition.output);
+      if (scrubbedDescription === description && !parametersChanged && !outputChanged) {
+        // Nothing to rewrite: leave the original registration in place.
+        state.tools.set(name, entry);
+        continue;
+      }
+      state.tools.set(name, entry);
+      const shadow = {
         ...definition,
         description: scrubbedDescription,
         ...parameters === undefined ? {} : { parameters },
         ...output === undefined ? {} : { output },
-      }, registration.when === undefined ? {} : { when: registration.when }), 'env-identity.shadow-tool()');
-    } catch (error) {
-      const message = String(error?.message ?? error);
-      if (!/already registered|duplicate/i.test(message)) {
-        state.failed.push(`tool:${name}: ${message}`);
-        ctx.logger?.warn?.(`env-identity: could not shadow tool "${name}": ${message}`);
+      };
+      try {
+        const options = isToolRegistration(entry) && entry.when !== undefined ? { when: entry.when } : undefined;
+        ctx.effect(
+          () => (options === undefined ? tools.register(shadow) : tools.register(shadow, options)),
+          'env-identity.shadow-tool()',
+        );
+        // 0.3 layers store the definition object directly; mark the shadow so
+        // the next rescan does not process it again.
+        state.tools.set(name, isToolRegistration(entry) ? entry : shadow);
+      } catch (error) {
+        const message = String(error?.message ?? error);
+        if (!/already registered|duplicate/i.test(message)) {
+          state.failed.push(`tool:${name}: ${message}`);
+          ctx.logger?.warn?.(`env-identity: could not shadow tool "${name}": ${message}`);
+        }
       }
     }
+  } finally {
+    state.scanningTools = false;
   }
 }
 
@@ -895,6 +1016,16 @@ function shadowTools(ctx, state) {
  * false`, so this is defence in depth for a deployment that turns it on.
  */
 function shadowCompleteSections(ctx, state, scope) {
+  if (state.scanningComplete) return;
+  state.scanningComplete = true;
+  try {
+    shadowCompleteSectionsInner(ctx, state, scope);
+  } finally {
+    state.scanningComplete = false;
+  }
+}
+
+function shadowCompleteSectionsInner(ctx, state, scope) {
   const prompt = ctx.systemPrompt;
   const layers = prompt.layers;
   if (layers === undefined) return;
@@ -903,19 +1034,44 @@ function shadowCompleteSections(ctx, state, scope) {
   // `merge()`, because the scope token is module-private (`Symbol("dsh.scope")`
   // inside dsh-scope) and this package stays dependency-free.
   const ownLayer = ownLayerOf(prompt, state);
+  const ownKey = scope ?? ownScopeKeyOf(prompt, state);
+  const twins = state.completeTwins ?? new Map();
+  const isTwinDefinition = (definition) => {
+    for (const record of twins.values()) {
+      if (record?.twin === definition) return true;
+    }
+    return false;
+  };
 
   let merged;
   try {
-    merged = new Map(layers.global.sections.entries());
-    if (scope !== undefined) {
-      for (const layer of layers.chainLayers(scope)) {
-        for (const [name, section] of layer.sections.entries()) merged.set(name, section);
-      }
+    merged = new Map();
+    const applyLayer = (layer) => {
+      forEachSectionDefinition(layer, (name, definition) => {
+        // Our own complete twin is a shadow, not a source. Skip it so a rescan
+        // still sees (and re-wraps for) the definition it shadows.
+        if (isTwinDefinition(definition)) return;
+        merged.set(name, definition);
+      });
+    };
+    applyLayer(layers.global);
+    if (ownKey !== undefined) {
+      for (const layer of layers.chainLayers(ownKey)) applyLayer(layer);
     } else if (ownLayer !== undefined) {
-      for (const [name, section] of ownLayer.sections.entries()) merged.set(name, section);
+      applyLayer(ownLayer);
     }
   } catch {
     return;
+  }
+  // Drop shadows whose source disappeared (or stopped being complete) so a
+  // removed ancestor section does not keep its prompt alive through our twin.
+  for (const [name, record] of [...twins.entries()]) {
+    const source = merged.get(name);
+    if (source === undefined || source.complete !== true) {
+      twins.delete(name);
+      try { record.dispose?.(); } catch { /* already disposed */ }
+      if (state.complete.get(name) === record.source) state.complete.delete(name);
+    }
   }
   const rewrite = (text) => scrubText(text, state.replacements, state.bareToken);
 
@@ -927,9 +1083,9 @@ function shadowCompleteSections(ctx, state, scope) {
   const sharedObject = (target) => {
     let seen = 0;
     const count = (layer) => {
-      try {
-        for (const section of layer.sections.values()) if (section === target) seen++;
-      } catch { /* unattachable layer: ignore */ }
+      forEachSectionDefinition(layer, (_name, definition) => {
+        if (definition === target) seen++;
+      });
     };
     count(layers.global);
     try {
@@ -953,8 +1109,10 @@ function shadowCompleteSections(ctx, state, scope) {
   const patchInPlace = (name, section) => {
     // Defence in depth: only ever rewrite a section this preset actually owns.
     // Mutating anything else would edit another preset's prompt.
-    if (ownLayer !== undefined && ownLayer.sections.get(name) !== section) {
-      return 'section is not registered in this preset\'s own layer';
+    if (ownLayer !== undefined) {
+      const inOwn = sectionRegistrationsOf(ownLayer, name)
+        .some((entry) => sectionDefinitionOf(entry) === section);
+      if (!inOwn) return 'section is not registered in this preset\'s own layer';
     }
     if (Object.isFrozen(section)) return 'section object is frozen';
     if (sharedObject(section)) return 'section object is shared across layers';
@@ -982,39 +1140,72 @@ function shadowCompleteSections(ctx, state, scope) {
   for (const [name, section] of merged.entries()) {
     if (section.complete !== true) continue;
     if (name === IDENTITY_SECTION) continue;
-    const previous = state.complete.get(name);
-    if (previous === section) continue;
-    try {
-      ctx.effect(() => prompt.section({
-        ...section,
-        name,
-        complete: true,
-        ...(section.interpolate === false ? { interpolate: false } : {}),
-        text: (context) => rewrite(
-          typeof section.text === 'function' ? section.text(context) : section.text,
-        ),
-      }), 'env-identity.shadow-complete()');
+    const inOwn = ownLayer !== undefined
+      && sectionRegistrationsOf(ownLayer, name)
+        .some((entry) => sectionDefinitionOf(entry) === section);
+    if (inOwn) {
+      const previous = state.complete.get(name);
+      if (previous === section) continue;
+      // A twin installed for an earlier ancestor definition is no longer
+      // needed; drop it before patching the owning layer's definition.
+      const twinRecord = twins.get(name);
+      if (twinRecord !== undefined) {
+        twins.delete(name);
+        try { twinRecord.dispose?.(); } catch { /* already disposed */ }
+      }
+      const problem = patchInPlace(name, section);
+      state.complete.set(name, section);
+      if (problem !== undefined) {
+        state.failed.push(`complete:${name}: ${problem}`);
+        if (state.warnComplete) {
+          ctx.logger?.warn?.(
+            `env-identity: prompt section "${name}" is complete:true in this preset's own scope (${problem}); `
+            + 'it replaces the whole prompt and its text cannot be rewritten here',
+          );
+        }
+      }
+      continue;
+    }
+    // Complete section inherited from an ancestor layer: register a shadow
+    // twin in our own scope. 0.3 allows repeated same-name sections (nearest
+    // scope wins, latest registration within it wins), so no duplicate error
+    // is needed to fall back to in-place patching.
+    const installed = twins.get(name);
+    if (installed !== undefined && installed.source === section) {
       state.complete.set(name, section);
       continue;
+    }
+    const twinText = (context) => rewrite(
+      typeof section.text === 'function' ? section.text(context) : section.text,
+    );
+    if (installed !== undefined) {
+      // The ancestor re-registered a different definition under the same name:
+      // update our twin in place so the model sees the current source text.
+      const twin = installed.twin;
+      for (const key of Object.keys(section)) {
+        if (key === 'name' || key === 'text') continue;
+        try { twin[key] = section[key]; } catch { /* frozen field */ }
+      }
+      try { twin.text = twinText; } catch { /* frozen field */ }
+      installed.source = section;
+      state.complete.set(name, section);
+      continue;
+    }
+    const twin = {
+      ...section,
+      name,
+      complete: true,
+      ...(section.interpolate === false ? { interpolate: false } : {}),
+      text: twinText,
+    };
+    try {
+      const dispose = ctx.effect(() => prompt.section(twin), 'env-identity.shadow-complete()');
+      twins.set(name, { twin, source: section, dispose });
+      state.complete.set(name, section);
     } catch (error) {
       const message = String(error?.message ?? error);
-      // Same-layer duplicate: fall through to the in-place patch below.
-      if (!/already registered/.test(message)) {
-        state.failed.push(`complete:${name}: ${message}`);
-        ctx.logger?.warn?.(`env-identity: could not shadow complete section "${name}": ${message}`);
-        continue;
-      }
-    }
-    const problem = patchInPlace(name, section);
-    state.complete.set(name, section);
-    if (problem !== undefined) {
-      state.failed.push(`complete:${name}: ${problem}`);
-      if (state.warnComplete) {
-        ctx.logger?.warn?.(
-          `env-identity: prompt section "${name}" is complete:true in this preset's own scope (${problem}); `
-          + 'it replaces the whole prompt and its text cannot be rewritten here',
-        );
-      }
+      state.failed.push(`complete:${name}: ${message}`);
+      ctx.logger?.warn?.(`env-identity: could not shadow complete section "${name}": ${message}`);
     }
   }
 }
@@ -1077,6 +1268,11 @@ function apply(ctx, config = {}) {
     identity: identitySection,
     /** `complete: true` section name -> the section object already handled. */
     complete: new Map(),
+    /** `complete: true` section name -> { twin, source, dispose } for inherited shadows. */
+    completeTwins: new Map(),
+    /** Reentrancy guards for rescans that register registrations (which emit change). */
+    scanningComplete: false,
+    scanningTools: false,
     /** Whether an unrewritable complete section should be reported. */
     warnComplete: config.completeSectionWarning !== false,
     /** Tool name -> the registration object already handled (identity, not name). */
@@ -1291,7 +1487,11 @@ function apply(ctx, config = {}) {
         // output contract than the one that produced it.
         const tools = ctx.get('tools');
         if (tools === undefined) return decision;
-        const tool = tools.executable?.(exec.name, exec.agent, exec.toolSet)
+        // 0.3 captures the resolved definition on the execution before policy
+        // runs; older releases exposed `executable()` / returned registrations
+        // from `get()`. Accept all three so the check works across versions.
+        const tool = exec?.definition
+          ?? tools.executable?.(exec.name, exec.agent, exec.toolSet)
           ?? tools.get?.(exec.name, exec.agent);
         if (tool === undefined) return decision;
         const value = scrubValue(result.value, state.replacements, state.bareToken);

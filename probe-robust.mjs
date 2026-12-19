@@ -34,11 +34,16 @@ const DSH = locateDsh();
 const dshRequire = createRequire(path.join(DSH, 'package.json'));
 const importFromDsh = (spec) => import(pathToFileURL(dshRequire.resolve(spec)).href);
 
-const { Context } = await importFromDsh('@deepseek-ai/cordis');
+const { Context, Service } = await importFromDsh('@deepseek-ai/cordis');
 const SystemPrompt = (await importFromDsh('@deepseek-ai/dsh-system-prompt')).default;
 const { renderPrompt, renderContextSnapshot } = await importFromDsh('@deepseek-ai/dsh-system-prompt');
 const { createScope } = await importFromDsh('@deepseek-ai/dsh-scope');
 const env = await import(pathToFileURL(path.join(HERE, 'index.js')).href);
+
+class ProjectionsStub extends Service {
+  constructor(ctx) { super(ctx, 'sessionProjections'); }
+  register(def) { return { stateOf: () => def.init() }; }
+}
 
 const tick = () => new Promise((r) => setTimeout(r, 60));
 let failures = 0;
@@ -47,10 +52,11 @@ async function run(label, { withTools, extra, config }) {
   try {
     const ctx = new Context();
     ctx.plugin(SystemPrompt, { personaPrefix: '' });
+    ctx.plugin(ProjectionsStub);
     await tick();
     if (withTools) {
       const ToolsService = (await importFromDsh('@deepseek-ai/dsh-tools')).default;
-      const Native = await importFromDsh('@deepseek-ai/dsh-tool-executor-native');
+      const Native = await importFromDsh('@deepseek-ai/dsh-tool-registry-native');
       ctx.plugin(ToolsService);
       await tick();
       ctx.plugin(Native);

@@ -11,7 +11,7 @@
 任选一种——没有构建步骤、没有原生依赖、没有安装脚本。
 
 ```sh
-# 从 npm 安装（推荐）——钉版本的写法：dsh-agentic-env-presets@1.3.0
+# 从 npm 安装（推荐）——钉版本的写法：dsh-agentic-env-presets@1.4.0
 dsh plugin --profile web add dsh-agentic-env-presets
 
 # 从 GitHub 安装（跟踪默认分支，会带上尚未发布的提交）
@@ -22,7 +22,7 @@ dsh plugin --profile web add link:/path/to/agentic-env-presets
 ```
 
 也可以直接用本页的安装框。它只接受三种形态：**npm 包名**
-（`dsh-agentic-env-presets`，可加 `@1.3.0`）、**GitHub 仓库地址**
+（`dsh-agentic-env-presets`，可加 `@1.4.0`）、**GitHub 仓库地址**
 （`https://github.com/Jing494/agentic-env-presets`）、或**绝对本地目录路径**。
 
 它**不接受** npm 网页地址（`https://www.npmjs.com/package/…`）、整条命令行
@@ -58,14 +58,15 @@ dsh --profile web --dump-config | grep -c env-identity
    在那层重注册赢不了。另外包装是**每次解析当前赢家**而不是闭包快照，否则 provider 被
    dispose 后同名重注册，新文案永远到不了模型。
 4. **遮蔽工具描述** —— 继承来的工具用同名再注册；**本预设自己那层**里的工具改为原地
-   重写，因为 `tools.view()` 不带作用域时拿到的是**全局视图**，而在「工具行全局禁用、
-   在每个预设里重新声明」这种部署里全局视图是空的。擦洗三个文档面：顶层
+   重写。DSH 0.3 移除了 `tools.view()`，并把工具执行器改成根工具注册表（PTC 根只
+   暴露 `run_code`），所以插件自己遍历作用域层（同时保留旧 `view()` 路径作为 pre-0.3
+   引擎的回退）。擦洗三个文档面：顶层
    `description`、`parameters` 里嵌套的 `description`/`title`、以及 `output.schema`
    里的同类字段（`enum`/`default`/属性名等数据保持不动），其余回调原样转发。PTC 把
    这三面都内联进 `tools:sdk`，所以两种执行器一并覆盖。
 5. **改写 `complete: true` 的整段提示词** —— 这种 section 在 waterfall **之后**被
-   `assemble()` 从瀑布前的快照恢复成**整个提示词**，上面四层都够不到。祖先层用同名
-   再注册（保留 `complete`）；**本预设同一层**下同名注册必然抛错，于是改为**原地
+   `assemble()` 从瀑布前的快照恢复成**整个提示词**，上面四层都够不到。祖先层用带追踪
+   的同名影子（保留 `complete`，并跟随来源的替换与销毁）；**本预设同一层**改为**原地
    重写该 section 对象**（先确认未冻结、未跨层共享，卸载时还原）。
 6. **擦除残留 token** —— `system-prompt/assemble` 兜底，加一条最外层
    （`{prepend:true}`）的 `agent/pre-step` 改写**技能目录与技能正文**消息。
@@ -125,17 +126,19 @@ Harness)` 及其三种变体）必须排在裸规则之前，否则内层先被�
 `peerDependencies` 把 `@deepseek-ai/dsh-system-prompt` 声明为 `>=0.1.0-0`，并且**刻意
 不写 `engines.dsh`**。官方的那几个 section（`harness:identity`、`harness:source`、
 `app:web-surface`）和提示词 API（`getSectionOrder`、`getContextOrder`、
-`system-prompt/assemble`）从 `0.1.7` 一直到 `0.2.x` 都在，所以这个 bundle 在整个区间
-都能加载，而不是引擎一过 `0.2.5` 就被直接拒绝。
+`system-prompt/assemble`）从 `0.1.7` 一直到 `0.3.x` 都在。本版对着已安装的
+`0.3.0-rc.2` 验证；更早版本验证过 `0.1.7-rc.2` 与 `0.2.2-rc.3`。插件同时保留了
+pre-0.3 section map 与 0.3 注册数组两种形状、旧 `tools.view()` 与 0.3 根注册表层模型
+两套兼容分支。
 
 如果将来的引擎改掉了这些 section 名，bundle 会在**启动时被跳过**并打印诊断，明确
 指出缺了哪一块——profile 本身照常启动。
 
 ## 验证
 
-`verify.mjs` 挂载真实的提示词、工具、执行器与 agent 包，开一个 preset scope、在其下链
+`verify.mjs` 挂载真实的提示词、工具、注册表与 agent 包，开一个 preset scope、在其下链
 一个 agent scope，按**循环真实的顺序**装配、刷新、渲染、解析工具、跑 pre-step、
-真实派发一次工具调用，对二十八组用例做**精确子串**断言。退出码 0 表示全部通过。
+真实派发一次工具调用，对三十组用例做**精确子串**断言。退出码 0 表示全部通过。
 
 ```sh
 node verify.mjs            # 或：node verify.mjs <dsh 安装目录>
@@ -145,7 +148,8 @@ node verify.mjs            # 或：node verify.mjs <dsh 安装目录>
 之后、工具 schema、技能目录（必须被**真的改写**）、标识符安全、**挂载顺序无关**。
 第 24、25 组对应工具返回值层：真实派发时 `value` 被擦而 `path` 与计数一字节不变、
 带 `parent` 的 PTC 子调用保持原样、合成的 `isError` 结果绝不被塞 `value`、内层监听器
-已做的决定不被覆盖。
+已做的决定不被覆盖；第 28 组比对两个克隆与已安装官方声明（plugins 数组逐行相同、
+包名全部可解析），第 29 组覆盖完整 section 影子的替换与销毁生命周期。
 
 **改完代码请跑变异测试**——去掉 `{prepend:true}` 必须让第 6 组失败，停掉 `agent/created`
 里的上下文遮蔽必须让第 **1、2、4、8、23** 组失败（前两组的标题是标签不是编号）。

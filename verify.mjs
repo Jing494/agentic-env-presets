@@ -68,14 +68,15 @@ const { createScope, bindScopeParent, scopeTarget } = await importFromDsh('@deep
 const HarnessDevContext = await importFromDsh('@deepseek-ai/dsh-harness-dev-context');
 const Persona = await importFromDsh('@deepseek-ai/dsh-persona');
 const ToolsService = (await importFromDsh('@deepseek-ai/dsh-tools')).default;
-const NativeExecutor = await importFromDsh('@deepseek-ai/dsh-tool-executor-native');
+const { projectToolSchema } = await importFromDsh('@deepseek-ai/dsh-tools');
+const NativeExecutor = await importFromDsh('@deepseek-ai/dsh-tool-registry-native');
 // A NESTED call (PTC sub-call) can only be reproduced through the staged
 // pipeline: `ctx.tools.execute()` never threads `parent`.
 const { ToolExecutionPipeline } = await importFromDsh('@deepseek-ai/dsh-tools/pipeline');
 const { agentEvents } = await importFromDsh('@deepseek-ai/dsh-agent');
-// The PTC executor renders tool docs into the prompt itself, so verify the
+// The PTC root registry renders tool docs into the prompt itself, so verify the
 // scrub through that real renderer rather than trusting the JSON alone.
-const PtcExecutor = await importFromDsh('@deepseek-ai/dsh-tool-executor-ptc');
+const PtcRegistry = await importFromDsh('@deepseek-ai/dsh-tool-registry-ptc');
 const {
   DEFAULT_REPLACEMENTS,
   apply: envApply,
@@ -362,13 +363,11 @@ async function compose({ branch, identity, silence, replacements, devContextFirs
   // AFTER the waterfall, then the result is rendered and joined.
   const refreshed = ctx.systemPrompt.refreshContext(assembly, { scope: agentKey });
 
-  // The tool schemas the model receives for this step.
-  const toolSet = await ctx.tools.resolve({ agent: agentKey, signal: new AbortController().signal });
-  const tools = ctx.tools.schemas(agentKey, toolSet);
-  // Full definitions (with `output`), which `schemas()` deliberately omits.
-  const definitions = Object.fromEntries(
-    ctx.tools.definitions(agentKey, toolSet).map((d) => [d.name, d]),
-  );
+  // The tool schemas the model receives for this step. 0.3 drops
+  // resolve()/schemas()/definitions() in favor of the selected root's entries.
+  const allDefinitions = ctx.tools.getAll(agentKey);
+  const tools = allDefinitions.map((definition) => projectToolSchema(definition, true));
+  const definitions = Object.fromEntries(allDefinitions.map((d) => [d.name, d]));
 
   // The user messages the pre-step chain produces (skill catalog included).
   // `agentEvents` couples the dispatcher to the agent's scope carrier, which is
@@ -575,7 +574,7 @@ for (const c of [
     schemaDataIntact: schemaDataOk,
     // The OUTPUT schema must be scrubbed too: PTC renders it into `tools:sdk`.
     outputSchemaClean: (() => {
-      const out = JSON.stringify(envParam?.output?.schema ?? {});
+      const out = JSON.stringify(envOut.definitions.probe_param_brand_tool?.output?.schema ?? {});
       return leaks(out).filter((t) => t !== 'harness word').length === 0 && !/DSH/.test(out.replace(/DSH_ENV_PREFIX/g, ''));
     })(),
   }, [
@@ -593,26 +592,26 @@ for (const c of [
 
 // ---------------------------------------------------------------- case 5b
 {
-  // `renderToolsSdkPy` is the exact function PTC uses to build `tools:sdk`.
+  // `renderToolsSdk` is the exact function PTC uses to build `tools:sdk`.
   // Feeding it the SHADOWED definitions proves the whole PTC path is clean.
   const envOut = await compose({ branch: true, identity: IDENTITY, silence: true, replacements: DEFAULT_REPLACEMENTS });
   const baseOut = await compose({ branch: false });
-  const render = (out) => PtcExecutor.renderToolsSdkPy(
+  const render = (out) => PtcRegistry.renderToolsSdk(
     out.tools.map((t) => ({
       name: t.name,
       description: t.description ?? '',
       parameters: t.parameters ?? { type: 'object', properties: {} },
       output: out.definitions[t.name]?.output?.schema ?? { type: 'object' },
     })),
-    'python',
+    'function-body',
   );
   const envSdk = render(envOut);
   const baseSdk = render(baseOut);
-  // `renderToolsSdkPy` also emits `Literal["DSH", "DeepSeek Harness"]` for a
+  // `renderToolsSdk` also emits `"DSH" | "DeepSeek Harness"` for a
   // scrubbed `enum`. Those are schema DATA this package deliberately preserves
   // (see `scrubSchemaDocs`), not prose, so they must be excluded before the
   // leak check — otherwise the case asserts against its own stated contract.
-  const ENUM_LITERAL = /NotRequired\[Literal\[[^\]]*\]\]/g;
+  const ENUM_LITERAL = /"DSH"\s*\|\s*"DeepSeek Harness"/g;
   const proseOf = (sdk) => sdk.replace(ENUM_LITERAL, '');
   const envLeaks = leaks(proseOf(envSdk));
   report('case 5b: PTC tools:sdk render is clean', {
@@ -622,14 +621,14 @@ for (const c of [
     // is not vacuous — the baseline render must still carry the brand.
     baselineSdkStillBranded: leaks(proseOf(baseSdk)).length > 0,
     // The enum values must have survived the scrub: dropping them would be data loss.
-    enumDataPreserved: envSdk.includes('Literal["DSH", "DeepSeek Harness"]'),
-    sdkActuallyRendered: envSdk.includes('class Tools') && envSdk.length > 200,
+    enumDataPreserved: envSdk.includes('"DSH" | "DeepSeek Harness"'),
+    sdkActuallyRendered: envSdk.includes('interface ToolArgsMap') && envSdk.length > 200,
   }, [
     '--- actual leak positions ---',
     [...proseOf(envSdk).matchAll(/(?<![\w$.\-])DSH(?![\w\-])|DeepSeek Harness|\b[Hh]arness\b/g)]
       .map((m) => JSON.stringify(proseOf(envSdk).slice(Math.max(0, m.index - 70), m.index + 50)))
       .slice(0, 4).join('\n') || '(none)',
-    `enum data preserved: ${envSdk.includes('Literal["DSH", "DeepSeek Harness"]')}`,
+    `enum data preserved: ${envSdk.includes('"DSH" | "DeepSeek Harness"')}`,
     `env SDK brand tokens: ${envLeaks.join(', ') || 'none'}`,
     `baseline SDK brand tokens: ${leaks(proseOf(baseSdk)).join(', ') || 'none'}`,
     '--- env: rendered SDK excerpt around any note field ---',
@@ -730,6 +729,7 @@ for (const c of [
   const run = async (placement) => {
     const ctx = new Context();
     ctx.plugin(SystemPrompt, { personaPrefix: '' });
+  ctx.plugin(ProjectionsStub);
     await tick();
     const presetKey = {};
     const agentKey = {};
@@ -807,6 +807,7 @@ for (const c of [
   const run = async (withPlugin) => {
     const ctx = new Context();
     ctx.plugin(SystemPrompt, { personaPrefix: '' });
+  ctx.plugin(ProjectionsStub);
     await tick();
     const presetKey = {};
     const agentKey = {};
@@ -850,6 +851,7 @@ for (const c of [
   // preset that actually mounted us kept the brand, which is exactly backwards.
   const ctx = new Context();
   ctx.plugin(SystemPrompt, { personaPrefix: '' });
+  ctx.plugin(ProjectionsStub);
   await tick();
   const one = {};
   const two = {};
@@ -887,6 +889,7 @@ for (const c of [
   // row's section is a worse bug than the one it fixed.
   const ctx = new Context();
   ctx.plugin(SystemPrompt, { personaPrefix: '' });
+  ctx.plugin(ProjectionsStub);
   await tick();
   const presetKey = {};
   const agentKey = {};
@@ -929,6 +932,7 @@ for (const c of [
   const runtime = { getContextOrder() { throw new Error('simulated host defect'); } };
   const ctx = new Context();
   ctx.plugin(SystemPrompt, { personaPrefix: '' });
+  ctx.plugin(ProjectionsStub);
   await tick();
   // Poison one API the plugin uses during apply().
   const real = ctx.systemPrompt.getContextOrder;
@@ -963,6 +967,7 @@ for (const c of [
   // text, so the shadow was skipped and the brand came through verbatim.
   const ctx = new Context();
   ctx.plugin(SystemPrompt, { personaPrefix: '' });
+  ctx.plugin(ProjectionsStub);
   await tick();
   const presetKey = {};
   const agentKey = {};
@@ -1008,6 +1013,7 @@ for (const c of [
   // "rules apply." while looking clean to every "does it contain a brand" test.
   const ctx = new Context();
   ctx.plugin(SystemPrompt, { personaPrefix: '' });
+  ctx.plugin(ProjectionsStub);
   await tick();
   const presetKey = {};
   const agentKey = {};
@@ -1087,6 +1093,7 @@ for (const c of [
   const run = async (config) => {
     const ctx = new Context();
     ctx.plugin(SystemPrompt, { personaPrefix: '' });
+  ctx.plugin(ProjectionsStub);
     await tick();
     const presetKey = {};
     const agentKey = {};
@@ -1135,6 +1142,7 @@ for (const c of [
   const mount = async (rows) => {
     const ctx = new Context();
     ctx.plugin(SystemPrompt, { personaPrefix: '' });
+  ctx.plugin(ProjectionsStub);
     await tick();
     // Another preset mounts first and owns `tool:*:depth` in ITS layer.
     const shipped = createScope(ctx, {});
@@ -1189,8 +1197,10 @@ for (const c of [
   // read "Export the DSH Web UI DOM snapshot."
   const ctx = new Context();
   ctx.plugin(SystemPrompt, { personaPrefix: '' });
+  ctx.plugin(ProjectionsStub);
   ctx.plugin(ToolsService);
   await tick();
+  ctx.plugin(NativeExecutor);
   const presetKey = {};
   const agentKey = {};
   const preset = createScope(ctx, presetKey);
@@ -1199,8 +1209,7 @@ for (const c of [
   await tick();
   createScope(ctx, agentKey, { parent: presetKey });
   await tick();
-  const toolSet = await ctx.tools.resolve({ agent: agentKey, signal: new AbortController().signal });
-  const schemas = ctx.tools.schemas(agentKey, toolSet);
+  const schemas = ctx.tools.getAll(agentKey).map((definition) => projectToolSchema(definition, true));
   const tool = schemas.find((t) => t.name === 'probe_branded_tool');
   // `probe_param_brand_tool` is the one whose brand text lives ONLY inside
   // `parameters`, so it is the real test of the recursive scrub.
@@ -1242,6 +1251,7 @@ for (const c of [
   const mountOrdering = async (envFirst) => {
     const ctx = new Context();
     ctx.plugin(SystemPrompt, { personaPrefix: '' });
+  ctx.plugin(ProjectionsStub);
     await tick();
     // GLOBAL owner of the name, as `dsh-base` does it. The text carries the
     // brand so "did the other preset stay untouched" is observable.
@@ -1322,6 +1332,7 @@ for (const c of [
   // name delegates to itself — a RangeError, not a leak.
   const ctx = new Context();
   ctx.plugin(SystemPrompt, { personaPrefix: '' });
+  ctx.plugin(ProjectionsStub);
   await tick();
   const presetKey = {};
   const preset = createScope(ctx, presetKey);
@@ -1375,6 +1386,7 @@ for (const c of [
   const mount = async (inner) => {
     const ctx = new Context();
     ctx.plugin(SystemPrompt, { personaPrefix: '' });
+  ctx.plugin(ProjectionsStub);
     ctx.plugin(ToolsService);
     await tick();
     ctx.plugin(NativeExecutor);
@@ -1417,10 +1429,14 @@ for (const c of [
     // test put one there: `ctx.tools.execute()` never sets it. Without this
     // probe the `exec.parent` guard is untested and silently removable.
     const nested = async () => {
-      const pipeline = new ToolExecutionPipeline(ctx);
+      const pipeline = new ToolExecutionPipeline(ctx, {
+        get: (name, scope) => ctx.tools.get(name, scope),
+      });
       const prepared = await pipeline.prepare({
         callId: 'n1', name: 'probe_read_tool', arguments: {},
-        agent: agentKey, parent: 'tok-1', signal: new AbortController().signal,
+        agent: agentKey,
+        parent: { token: Symbol('tok-1'), host: undefined },
+        signal: new AbortController().signal,
       });
       if (prepared.kind !== 'dispatch') return { kind: prepared.kind, result: prepared.result };
       const dispatched = await pipeline.dispatch(prepared.exec);
@@ -1538,6 +1554,7 @@ for (const c of [
   const mount = async (inner) => {
     const ctx = new Context();
     ctx.plugin(SystemPrompt, { personaPrefix: '' });
+  ctx.plugin(ProjectionsStub);
     ctx.plugin(ToolsService);
     await tick();
     ctx.plugin(NativeExecutor);
@@ -1613,6 +1630,7 @@ for (const c of [
   // delegating shadow installed by the mount scan survives that step.
   const ctx = new Context();
   ctx.plugin(SystemPrompt, { personaPrefix: '' });
+  ctx.plugin(ProjectionsStub);
   await tick();
   const presetKey = {};
   const preset = createScope(ctx, presetKey);
@@ -1664,6 +1682,7 @@ for (const c of [
   // wrapper alive in both builds and the case would pass either way.
   const ctx = new Context();
   ctx.plugin(SystemPrompt, { personaPrefix: '' });
+  ctx.plugin(ProjectionsStub);
   await tick();
   const globalRow = (c) => {
     c.systemPrompt.context({
@@ -1710,6 +1729,126 @@ for (const c of [
   ]);
 }
 
+// --------------------------------------------------------------- case 29
+{
+  // 0.3 stores sections as registration arrays and resolves the latest live
+  // definition per name. An inherited complete section shadowed by a twin must
+  // track a re-registered source AND disappear when that source is disposed;
+  // otherwise a removed complete prompt would live on through our twin.
+  const ctx = new Context();
+  ctx.plugin(SystemPrompt, { personaPrefix: '' });
+  ctx.plugin(ProjectionsStub);
+  await tick();
+  const presetKey = {};
+  const agentKey = {};
+  const preset = createScope(ctx, presetKey);
+  preset.ctx.plugin({ apply: envApply, inject: envInject, name: envName });
+  await tick();
+  createScope(ctx, agentKey, { parent: presetKey });
+  await tick();
+  const render = async () => {
+    const assembly = await ctx.systemPrompt.assemble({ scope: agentKey });
+    assembly.variables = { ...assembly.variables, model: 'm' };
+    return renderPrompt(assembly);
+  };
+  const source = (text) => ({
+    inject: ['systemPrompt'],
+    apply(c) {
+      c.systemPrompt.section({
+        name: 'deployment:persona-prefix',
+        order: c.systemPrompt.getSectionOrder('DEPLOYMENT_PERSONA_PREFIX'),
+        text,
+        complete: true,
+      });
+    },
+  });
+  const first = ctx.plugin(source('You are running on DeepSeek Harness. DSH rules apply.'));
+  await tick();
+  const firstPrompt = await render();
+  await first.dispose?.();
+  await tick();
+  await tick();
+  const afterDispose = await render();
+  const second = ctx.plugin(source('You are running on DeepSeek Harness v2. DSH rules apply.'));
+  await tick();
+  const secondPrompt = await render();
+  const secondBranded = leaks(secondPrompt);
+  report('case 29: a complete-section twin tracks replacement and disposal', {
+    firstClean: leaks(firstPrompt).length === 0,
+    // The removed complete prompt must not survive through our shadow twin.
+    removedAfterDispose: !afterDispose.includes('rules apply') && !afterDispose.includes('the agentic coding environment rules'),
+    replacementVisibleAndClean: secondPrompt.includes('v2') && secondBranded.length === 0,
+  }, [
+    `first    : ${firstPrompt}`,
+    `disposed : ${afterDispose}`,
+    `second   : ${secondPrompt}`,
+    `second leak: ${secondBranded.join(', ') || 'none'}`,
+  ]);
+}
+
+// --------------------------------------------------------------- case 28
+{
+  // The two shipped preset clones are generated from the installed release's
+  // official declarations. Pin that invariant against the REAL installation so
+  // an engine upgrade that renames/moves a tool row fails HERE, not in a new
+  // session that cannot compose its preset.
+  const yamlModule = await importFromDsh('js-yaml');
+  const yaml = yamlModule.default ?? yamlModule;
+  const jsTag = new yaml.Type('tag:yaml.org,2002:js', {
+    kind: 'scalar',
+    resolve: () => true,
+    construct: (data) => ({ __js: data }),
+  });
+  const schema = yaml.DEFAULT_SCHEMA.extend([jsTag]);
+  const webAppDir = path.dirname(dshRequire.resolve('@deepseek-ai/dsh-web-app/package.json'));
+  const presetsDir = path.join(webAppDir, 'presets');
+  const specs = [
+    ['standard', 'presets-standard.patch.yml'],
+    ['ptc', 'presets-ptc.patch.yml'],
+  ];
+  const results = {};
+  for (const [name, file] of specs) {
+    const official = yaml.load(fs.readFileSync(path.join(presetsDir, `${name}.patch.yml`), 'utf8'), { schema });
+    const clone = yaml.load(fs.readFileSync(path.join(HERE, file), 'utf8'), { schema });
+    const officialRow = official?.[0]?.insert?.[0];
+    const cloneRow = clone?.[0]?.insert?.[0];
+    const officialPlugins = officialRow?.config?.plugins ?? [];
+    const clonePlugins = cloneRow?.config?.plugins ?? [];
+    const envRow = clonePlugins.find((row) => row?.id === 'env-identity');
+    const rest = clonePlugins.filter((row) => row?.id !== 'env-identity');
+    const packagesResolve = rest.every((row) => {
+      const rowName = row?.name;
+      if (typeof rowName !== 'string' || rowName === 'cordis:group' || rowName === 'dsh-agentic-env-presets') return true;
+      const pkg = rowName.startsWith('@') ? rowName.split('/').slice(0, 2).join('/') : rowName.split('/')[0];
+      try {
+        dshRequire.resolve(`${pkg}/package.json`);
+        return true;
+      } catch {
+        return false;
+      }
+    });
+    results[name] = {
+      pluginsVerbatim: JSON.stringify(rest) === JSON.stringify(officialPlugins),
+      envAfterPersona: clonePlugins[0]?.id === 'persona' && clonePlugins[1]?.id === 'env-identity',
+      envConfigured: envRow?.name === 'dsh-agentic-env-presets' && typeof envRow?.config?.identity === 'string',
+      packagesResolve,
+      presetId: cloneRow?.config?.id,
+      rowId: cloneRow?.id,
+    };
+  }
+  report('case 28: preset clones match the installed official declarations', {
+    standardPluginsVerbatim: results.standard.pluginsVerbatim,
+    ptcPluginsVerbatim: results.ptc.pluginsVerbatim,
+    envRowAfterPersona: results.standard.envAfterPersona && results.ptc.envAfterPersona,
+    envRowConfigured: results.standard.envConfigured && results.ptc.envConfigured,
+    allPluginPackagesResolve: results.standard.packagesResolve && results.ptc.packagesResolve,
+    expectedIds: results.standard.presetId === 'standard-env'
+      && results.ptc.presetId === 'ptc-env'
+      && results.standard.rowId === 'preset-standard-env'
+      && results.ptc.rowId === 'preset-ptc-env',
+  }, [JSON.stringify(results)]);
+}
+
 // --------------------------------------------------------------- case 19
 
 {
@@ -1723,9 +1862,12 @@ for (const c of [
     scrubText(text, DEFAULT_REPLACEMENTS, true);
     return Number(process.hrtime.bigint() - started) / 1e6;
   };
+  // Best of three per size: a single noisy sample made a passing linear scrub
+  // look quadratic on a loaded device (measured once at 10.3x).
+  const best = (text) => Math.min(time(text), time(text), time(text));
   time(build(500));            // warm up
-  const small = time(build(2000));
-  const large = time(build(8000));   // 4x the tokens
+  const small = best(build(2000));
+  const large = best(build(8000));   // 4x the tokens
   // Quadratic would be ~16x; anything under 10x is comfortably linear enough.
   const ratio = large / Math.max(small, 0.5);
   report('case 19: scrubbing stays linear on token-dense text', {

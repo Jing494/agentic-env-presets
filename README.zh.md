@@ -3,7 +3,7 @@
 [![npm version](https://img.shields.io/npm/v/dsh-agentic-env-presets.svg)](https://www.npmjs.com/package/dsh-agentic-env-presets)
 [![npm downloads](https://img.shields.io/npm/dm/dsh-agentic-env-presets.svg)](https://www.npmjs.com/package/dsh-agentic-env-presets)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![DSH](https://img.shields.io/badge/DSH-0.1.7%20→%200.2.x-4D6BFE.svg)](https://github.com/Jing494/agentic-env-presets)
+[![DSH](https://img.shields.io/badge/DSH-0.1.7%20→%200.3.x-4D6BFE.svg)](https://github.com/Jing494/agentic-env-presets)
 
 [English](README.md) | [中文](README.zh.md)
 
@@ -17,7 +17,7 @@ description**、以及**每步注入的技能目录消息**。四类文本分属
 
 ## 安装
 
-要求 DSH 的提示词 API 与本 bundle 匹配——即 `0.1.7` 到 `0.2.x`（见
+要求 DSH 的提示词 API 与本 bundle 匹配——即 `0.1.7` 到 `0.3.x`（见
 [兼容性](#兼容性)）。除此之外不需要任何东西：没有构建步骤、没有原生依赖、
 没有 post-install 脚本。
 
@@ -29,7 +29,7 @@ Web GUI 的插件管理器用同一个输入框完成上面三种安装（**设�
 | 填这个 | 装到的东西 | 解析类型 |
 |---|---|---|
 | `dsh-agentic-env-presets` | npm 上的最新版 | registry |
-| `dsh-agentic-env-presets@1.3.0` | npm 上那个确切版本 | registry |
+| `dsh-agentic-env-presets@1.4.0` | npm 上那个确切版本 | registry |
 | `https://github.com/Jing494/agentic-env-presets` | GitHub 默认分支 | git |
 | `github:Jing494/agentic-env-presets` | GitHub 默认分支 | git |
 | `/absolute/path/to/agentic-env-presets` | 本地检出目录 | path |
@@ -56,7 +56,7 @@ dsh plugin --profile web add dsh-agentic-env-presets
 想自己控制升级时机的话，可以钉死版本：
 
 ```sh
-dsh plugin --profile web add dsh-agentic-env-presets@1.3.0
+dsh plugin --profile web add dsh-agentic-env-presets@1.4.0
 ```
 
 钉版本只能装**注册表上已经有**的版本。git 里打了 tag 但还没发布的版本解析不到东西——
@@ -133,7 +133,7 @@ dsh plugin --profile web remove dsh-agentic-env-presets
 | [`presets-standard.patch.yml`](presets-standard.patch.yml) | Standard 克隆，预设 id `standard-env`，Loader 行 `preset-standard-env` |
 | [`presets-ptc.patch.yml`](presets-ptc.patch.yml) | PTC 克隆（仅 `run_code` 执行器，workflow / 插件市场工具关闭），预设 id `ptc-env` |
 | [`index.js`](index.js) | `env-identity` 改写插件（七层，短语表与四个开关可配置） |
-| [`verify.mjs`](verify.mjs) | 针对真实官方插件的 28 组可复跑验证（含变异测试说明） |
+| [`verify.mjs`](verify.mjs) | 针对真实官方插件的 30 组可复跑验证（含变异测试说明） |
 | [`probe-restrict.mjs`](probe-restrict.mjs) | 证明工具同名遮蔽**不会**绕过子 agent 的 `tools.restrict()` |
 | [`probe-robust.mjs`](probe-robust.mjs) | 证明缺服务/缺字段时**降级为 no-op 而不抛错**（含对照实验） |
 | [`gen-presets.mjs`](gen-presets.mjs) | 从官方文件重新生成两个 patch（保真检查／升级工具） |
@@ -302,35 +302,40 @@ $DSH_HOME   DSH_ENV_PREFIX   __DSH_BOOT__   engines.dsh
 - `peerDependencies` 声明 `@deepseek-ai/dsh-system-prompt": ">=0.1.0-0"`；
   `semver` 在 `includePrerelease` 下匹配，所以预发布版引擎也算在内。
 - 插件触碰的 section（`harness:identity`、`harness:source`、`app:web-surface`）和它
-  调用的 API（`getSectionOrder`、`getContextOrder`、`system-prompt/assemble`）从
-  `0.1.7` 一直到 `0.2.x` 都存在，区间就是据此锚定的。
+  调用的 API（`getSectionOrder`、`getContextOrder`、`system-prompt/assemble`、
+  `refreshContext`）从 `0.1.7` 一直到 `0.3.x` 都存在。本版对着已安装的
+  `0.3.0-rc.2` 验证；更早版本验证过 `0.1.7-rc.2` 与 `0.2.2-rc.3`。
 
 如果将来的引擎改掉了这些 section 名，bundle 会在**启动时被跳过**并打印诊断，明确指出
 缺了哪一块，而 profile 本身照常启动——坏 bundle 永远不会把 harness 一起带走。
 
-### `rc.2`+ 的边界，说清楚
+### 0.3 的边界，说清楚
 
-两件事界定了「每个引擎版本能诚实声称什么」：
-
-1. **`rc.2` … `rc.5` 的包体逐字节相同。** 只有 `package.json` 的版本号不同，所以
-   在这个区间里按版本逐个适配是空操作。`rc.1` → `rc.2` 是最后一次有实质改动的地方，
-   它只加了三行预设（见「升级克隆」）。
-2. **Android 构建不是 npm 构建。** 应用内置的是打过补丁的引擎（标记 `dsh-mobile`），
-   版本号与 npm 相同、代码不同，它的 `dsh-tools` 流水线可能以 npm 包看不出来的方式
-   不一样。
-
-于是：各层是对着**已安装**的包验证的（`verify.mjs` 挂的就是它们），预设克隆是对着
-**已安装**的预设声明重新生成的；任何关于**已发布** `rc.2`+ 引擎的结论都是静态读取
-（读 tarball，不执行）。所以升级引擎的流程就是：重新生成两个 patch、跑 `verify.mjs`、
-跑一条变异测试。如果流水线契约变了，用例 24 会直接失败，而不是悄悄泄漏。
+1. **0.3 改了内部形状，也改了官方预设的插件行。** `tool-fs` 不再写
+   `applyPatch: false`（`apply_patch` 默认跟随 `edit`）、`tool-office` →
+   `tool-document`、标准预设新增 `tool-cordis`、PTC 的 `tool-executor-ptc` →
+   `tool-registry-ptc`、等等。两个克隆必须从**已安装**的声明重新生成；
+   `verify.mjs` 的 case 28 逐行比对官方 plugins 数组并确认每个包名可解析，
+   以后再改名/删包会当场失败。
+2. **内部 API 的两套形状都有兼容分支。** 0.3 把 `systemPrompt.sections` 的值从
+   section 对象改成注册数组（元素形如 `{ definition }`），把工具执行器改成根工具
+   注册表并移除了 `tools.view()` / `executable()` / `resolve()` / `schemas()` /
+   `definitions()`，`tools.register()` 也不再接受 `{ when }`；`exec.parent` 从 token
+   变成 `{ token, host }`。插件按形状探测并保留 pre-0.3 路径回退。
+3. **Android 构建不是 npm 构建。** 应用内置的是打过补丁的引擎（标记 `dsh-mobile`），
+   版本号与 npm 相同、代码不同。各层是对着**已安装**的包验证的（`verify.mjs` 挂的
+   就是它们），预设克隆也是对着**已安装**的声明重新生成的。升级引擎的流程就是：
+   重新生成两个 patch、跑 `verify.mjs`、跑 `probe-*.mjs` 与一条变异测试。如果流水线
+   契约变了，用例 24 会直接失败，而不是悄悄泄漏。
 
 ## 验证
 
 `verify.mjs` 挂载**真实的** `dsh-system-prompt`、`dsh-harness-dev-context`、
-`dsh-persona`、`dsh-tools`、`dsh-tool-executor-native`、`dsh-agent`、`dsh-scope`，
+`dsh-persona`、`dsh-tools`、`dsh-tool-registry-native`、`dsh-tool-registry-ptc`
+（只取它真实的 `renderToolsSdk`）、`dsh-agent`、`dsh-scope`，
 外加 `dsh-harness-dev-context` 注入的两个 Host 服务桩（`webApp`、`sessionProjections`）。
 它开一个 preset scope，在其下链一个 agent scope，然后按**循环真实的顺序**装配、刷新、
-渲染、解析工具、跑 pre-step、真实派发一次工具调用，做**精确子串**断言。二十八组：
+渲染、解析工具、跑 pre-step、真实派发一次工具调用，做**精确子串**断言。三十组：
 
 | 用例 | 断言 |
 |---|---|
@@ -342,13 +347,15 @@ $DSH_HOME   DSH_ENV_PREFIX   __DSH_BOOT__   engines.dsh
 | 6 技能目录 | 目录消息被**真的改写**（不是"没跑到"），且 `source.entries` 未被污染 |
 | 7 标识符安全 | `$DSH_HOME`、`__DSH_BOOT__`、`engines.dsh`、`DSH-1234` 等原样保留 |
 | 8 挂载顺序无关 | 同一组插件、**两种挂载顺序**都必须干净——遮蔽扫描曾被自己的空遮蔽打断，只在其中一种顺序下泄漏 |
-| 5b PTC `tools:sdk` 渲染 | 用**真实的 `renderToolsSdkPy()`** 渲染遮蔽后的定义，散文必须干净，而 `enum` 数据（`Literal["DSH", …]`）必须保留 |
-| 9 `complete: true` 的两种摆放 | 放在**祖先层**要能同名遮蔽；放在**本预设同一层**（`dsh-persona` 就是同层兄弟行）时同名注册必然抛错，必须改为**原地重写 section 对象**。两种摆放都不得泄漏，且修好后不再打 warn |
+| 5b PTC `tools:sdk` 渲染 | 用**真实的 `renderToolsSdk()`** 渲染遮蔽后的定义，散文必须干净，而 `enum` 数据（`"DSH" \| "DeepSeek Harness"`）必须保留 |
+| 9 `complete: true` 的两种摆放 | 放在**祖先层**用追踪同名影子遮蔽；放在**本预设同一层**（`dsh-persona` 就是同层兄弟行）时**原地重写 section 对象**。两种摆放都不得泄漏，且修好后不再打 warn |
 | 10 措辞可读 | 句首替换后首字母大写；句中仍小写；中文前后**不加**英文冠词；标识符一字节不变 |
 | 24 工具返回的 `value` | 用真实的 `ctx.tools.execute()` 派发一个 `read` 形状的工具：`lines[].text` 在 **`value`**（PTC 看到的那份）与重新渲染的 `content` 里都干净；决策只带 `value`、**不带** `content`；`path`/`offset`/`number` 一字节不变；`/sdcard/DSH/notes.md` 与 `/sdcard/DeepSeek Harness notes/` 两种路径段都不动（后者只有路径形状判断能救）；不出现 `(the agentic coding environment)` 这种双括号；干净结果保持同一对象；失败结果的 ENOENT 原文逐字保留；带 `parent` 的 PTC 子调用保持原样；合成的 `isError` 结果绝不被塞 `value` |
 | 25 别的监听器已经决定的结果 | 内层监听器已经选定的 `content`（或 `value`）必须生效：不抛 `cannot replace both value and content`，两个字段都不被覆盖 |
 | 26 挂载前就注册的 context | 在我们这一行**挂载之前**就注册好的**函数式** provider，不触发 `system-prompt/change`、不创建 agent：`refreshContext()` 之后必须干净。这是唯一一条保护「挂载时那次 `rescanContexts()`」的断言——删掉那次调用只有它会红，agent 层遮蔽与变更监听本身已经覆盖了其余用例 |
 | 27 agent 层遮蔽归属 | 遮蔽必须注册在 **agent 自己的 scope** 上。挂到预设层的话，agent 拆掉之后那个包装还占着预设层的名字，下一个要注册同名行的兄弟插件就会以 `already registered in this scope` 挂载失败——而这个错误在任何一次装配文本里都看不出来，所以断言落在**挂载结果**上 |
+| 28 克隆对官方声明 | 两个 patch 与已安装引擎的官方 `standard`/`ptc` 声明逐行比对：除文件头/id/元数据/`env-identity` 外 plugins 数组必须逐字相同，且每个插件包名都能在安装目录解析到 |
+| 29 整段提示词影子的生命周期 | 祖先层 `complete: true` section 被替换成新文案时影子要跟着更新且保持干净；来源被 dispose 后影子必须回收，不能把已移除的整段提示词续命 |
 
 在任何目录都能跑（它自己定位 dsh 安装目录，并用绝对路径 ESM import，因为 ESM 不认
 `NODE_PATH`，且本文件系统不允许建符号链接）：
@@ -475,12 +482,43 @@ diff -u <shipped>/standard.patch.yml presets-standard.patch.yml
 ```
 
 diff 必须恰好只有：文件头、行 id、元数据块、`env-identity` 这一行，以及官方预设
-自己变的部分。`0.2.2-rc.1` → `rc.3` 多了三处：`skill-filesystem` 的
-`customSkillDirs`（它挂载 `dsh-agent-preset/skills/dsh-doc`）、
-`tool-subagent-control` 的 `interrupt: false`、以及一行 `tool-office`。逐字重新
-生成天然吸收这些变化——这正是「克隆而不是手工维护」的意义。
+自己变的部分。`0.3.0-rc.2` 的变化包括：`tool-fs` 去掉 `applyPatch: false`、
+标准预设新增 `tool-cordis`、`tool-office` → `tool-document`、PTC 的
+`skill-filesystem` 恢复 `customSkillDirs`、`tool-executor-ptc` →
+`tool-registry-ptc`、插件管理器 disabled 表达式对齐官方。逐字重新生成天然吸收这些
+变化——这正是「克隆而不是手工维护」的意义；`verify.mjs` 的 case 28 还会把两个
+文件与**已安装**官方声明逐行比对并确认每个插件包名可解析，因此不要只靠肉眼 diff。
 
 ### 变更记录
+
+**2026-12-19 —— 1.4.0：适配 DSH `0.3.0-rc.2`（根工具注册表 + section 注册数组）。**
+
+应用升到 `0.3.0-rc.2` 后，旧 1.3.0 的预设克隆引用了已被移除的包
+（`@deepseek-ai/dsh-tool-office`、`@deepseek-ai/dsh-tool-executor-ptc` 等），
+并且插件调用的 `tools.view()` / `executable()` / `resolve()` / `schemas()` /
+`definitions()` 在新引擎里已删除，新会话会直接装不上预设或漏擦。
+
+本次改动：
+
+- 两个预设克隆从**已安装**的官方 `0.3.0-rc.2` 声明重新生成，吸收：
+  `tool-fs` 去掉 `applyPatch: false`（`apply_patch` 默认跟随 `edit`）、
+  标准预设新增 `tool-cordis`、`tool-office` → `tool-document`、PTC 的
+  `skill-filesystem` 恢复 `customSkillDirs`、`tool-executor-ptc` →
+  `tool-registry-ptc`、插件管理器行的 disabled 表达式对齐官方。
+  `gen-presets.mjs` 不再硬编码官方的 `order`（0.3 的 PTC 是 3，不是 2）。
+- `systemPrompt.sections` 在 0.3 里变成 `Map<name, SectionRegistration[]>`：本层
+  识别、完整 section 解析与 `complete: true` 影子都改为按注册数组读取；祖先层
+  完整 section 的影子现在会跟随来源替换，并在来源销毁时回收，不会给已移除的整段
+  提示词续命。旧地图形状仍保留兼容分支。
+- 工具注册表在 0.3 改成根工具注册表（PTC 根只暴露 `run_code`），不再有
+  `tools.view()`：新增按 `tools.layers` 枚举作用域可见工具的路径（旧 `view()`
+  仍作回退），`tools.register()` 不再传 `{ when }`，`tools/post-execute` 优先
+  使用 `exec.definition`（`exec.parent` 现在是对象，判空逻辑仍成立）。
+- `verify.mjs` 扩到 **30 组**：case 28 把两个克隆与已安装官方声明逐行比对并检查
+  每个插件包名可解析；case 29 覆盖完整 section 影子的替换/销毁生命周期。
+  `probe-restrict.mjs` / `probe-robust.mjs` 同步迁移到新包名与新注册表 API。
+- 本机实测：`node verify.mjs`（30/30 PASS）、两个 probe 均通过；应用当前安装的
+  `0.3.0-rc.2` 上重新跑过变异测试。版本升至 `1.4.0`。
 
 **2026-12-12 —— 1.3.0：工具返回值、复合括号、路径即数据。**
 

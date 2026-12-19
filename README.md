@@ -3,7 +3,7 @@
 [![npm version](https://img.shields.io/npm/v/dsh-agentic-env-presets.svg)](https://www.npmjs.com/package/dsh-agentic-env-presets)
 [![npm downloads](https://img.shields.io/npm/dm/dsh-agentic-env-presets.svg)](https://www.npmjs.com/package/dsh-agentic-env-presets)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![DSH](https://img.shields.io/badge/DSH-0.1.7%20→%200.2.x-4D6BFE.svg)](https://github.com/Jing494/agentic-env-presets)
+[![DSH](https://img.shields.io/badge/DSH-0.1.7%20→%200.3.x-4D6BFE.svg)](https://github.com/Jing494/agentic-env-presets)
 
 [English](README.md) | [中文](README.zh.md)
 
@@ -22,7 +22,7 @@ see [How the trick works](#how-the-trick-works).
 
 ## Install
 
-Requires a DSH whose prompt API matches this bundle — `0.1.7` through `0.2.x`
+Requires a DSH whose prompt API matches this bundle — `0.1.7` through `0.3.x`
 (see [Compatibility](#compatibility)). Nothing else is needed: no build step, no
 native dependency, no post-install script.
 
@@ -34,7 +34,7 @@ The Web GUI's plugin manager installs the same three things through one text box
 | Paste this | Installs | Resolves as |
 |---|---|---|
 | `dsh-agentic-env-presets` | latest from npm | registry |
-| `dsh-agentic-env-presets@1.3.0` | that exact npm version | registry |
+| `dsh-agentic-env-presets@1.4.0` | that exact npm version | registry |
 | `https://github.com/Jing494/agentic-env-presets` | GitHub default branch | git |
 | `github:Jing494/agentic-env-presets` | GitHub default branch | git |
 | `/absolute/path/to/agentic-env-presets` | a local checkout | path |
@@ -63,7 +63,7 @@ dsh plugin --profile web add dsh-agentic-env-presets
 Pinned to an exact version, if you would rather control when it moves:
 
 ```sh
-dsh plugin --profile web add dsh-agentic-env-presets@1.3.0
+dsh plugin --profile web add dsh-agentic-env-presets@1.4.0
 ```
 
 Pinning only resolves versions that are **already on the registry**. A version
@@ -147,7 +147,7 @@ it until they restart.
 | [`presets-standard.patch.yml`](presets-standard.patch.yml) | Standard clone, preset id `standard-env`, Loader row `preset-standard-env` |
 | [`presets-ptc.patch.yml`](presets-ptc.patch.yml) | PTC clone (`run_code`-only executor, workflow / plugin-market tools disabled), preset id `ptc-env` |
 | [`index.js`](index.js) | The `env-identity` rewriter plugin (seven layers, config-driven phrase table and four switches) |
-| [`verify.mjs`](verify.mjs) | Reproducible 28-case verification against the real shipped plugins, plus mutation-test instructions |
+| [`verify.mjs`](verify.mjs) | Reproducible 30-case verification against the real shipped plugins, plus mutation-test instructions |
 | [`probe-restrict.mjs`](probe-restrict.mjs) | Proves a tool shadow does **not** bypass a subagent's `tools.restrict()` |
 | [`probe-robust.mjs`](probe-robust.mjs) | Proves missing services/fields degrade to a no-op instead of throwing (with a control case) |
 | [`gen-presets.mjs`](gen-presets.mjs) | Regenerates both patches from the shipped files (fidelity check/upgrade tool) |
@@ -351,44 +351,50 @@ mode where upgrading the engine forces upgrading the plugin first. Instead:
   which `semver` matches with `includePrerelease`, so prerelease engines count.
 - The sections the plugin touches (`harness:identity`, `harness:source`,
   `app:web-surface`) and the prompt API it calls (`getSectionOrder`,
-  `getContextOrder`, `system-prompt/assemble`) exist from `0.1.7` through
-  `0.2.x`, which is what the range is anchored on.
+  `getContextOrder`, `system-prompt/assemble`, `refreshContext`) exist from
+  `0.1.7` through `0.3.x`. This release was verified against the installed
+  `0.3.0-rc.2`; earlier runs covered `0.1.7-rc.2` and `0.2.2-rc.3`.
 
 If a future engine renames those sections, the bundle is **skipped at startup**
 with a diagnostic naming the missing piece, and the profile still boots — a bad
 bundle never takes the harness down with it.
 
-### The `rc.2`+ boundary, stated plainly
+### The 0.3 boundary, stated plainly
 
-Two facts bound what can honestly be claimed per engine version:
-
-1. **`rc.2` … `rc.5` ship byte-identical package bodies.** Only `package.json`'s
-   version differs, so adapting this plugin per version inside that range is a
-   no-op. `rc.1` → `rc.2` is the last change with real content, and it added
-   exactly three preset rows (see *Upgrading the clones*).
-2. **The Android build is not the npm build.** The shipped app bundles a
+1. **0.3 changed internal shapes and the shipped preset rows.** `tool-fs` no
+   longer states `applyPatch: false` (`apply_patch` now follows `edit`),
+   `tool-office` → `tool-document`, the standard preset gained
+   `tool-cordis`, PTC's `tool-executor-ptc` → `tool-registry-ptc`, and so on.
+   Both clones must be regenerated from the **installed** declarations;
+   case 28 compares the plugins array with the installed official file row by
+   row and checks every package resolves, so a future rename fails here.
+2. **Both internal API shapes have compatibility branches.** 0.3 changed
+   `systemPrompt.sections` values from section objects to registration arrays
+   (entries shaped `{ definition }`), made tool executors root registries,
+   removed `tools.view()` / `executable()` / `resolve()` / `schemas()` /
+   `definitions()`, dropped `{ when }` from `tools.register()`, and turned
+   `exec.parent` from a token into `{ token, host }`. The plugin detects the
+   shape and keeps the pre-0.3 path as a fallback.
+3. **The Android build is not the npm build.** The shipped app bundles a
    patched engine (marker `dsh-mobile`) whose version string matches npm but
-   whose code does not. Its `dsh-tools` pipeline can therefore differ from the
-   published one in ways no npm tarball reveals.
-
-So: the layers are verified against the **installed** packages (that is what
-`verify.mjs` mounts), the preset clones are regenerated against the
-**installed** preset declarations, and any statement about a *published*
-`rc.2`+ engine is static — read from the tarball, not executed. Upgrading the
-engine is therefore: regenerate the two patches, run `verify.mjs`, run the
-mutation tests. If the pipeline contract moved, case 24 fails loudly instead
-of silently leaking.
+   whose code does not. The layers are verified against the **installed**
+   packages (that is what `verify.mjs` mounts), and the preset clones are
+   regenerated against the **installed** preset declarations. Upgrading the
+   engine is therefore: regenerate the two patches, run `verify.mjs`, run the
+   probes, and run a mutation test. If the pipeline contract moved, case 24
+   fails loudly instead of silently leaking.
 
 ## Verification
 
 `verify.mjs` mounts the **real** `dsh-system-prompt`,
 `dsh-harness-dev-context`, `dsh-persona`, `dsh-tools`,
-`dsh-tool-executor-native`, `dsh-agent` and `dsh-scope` packages, plus the two
+`dsh-tool-registry-native`, `dsh-tool-registry-ptc` (for its real
+`renderToolsSdk`), `dsh-agent` and `dsh-scope` packages, plus the two
 Host services `dsh-harness-dev-context` injects (`webApp`,
 `sessionProjections`). It opens a preset scope, chains an agent scope beneath
 it, then follows the loop's **real order** — assemble, refresh, render, resolve
 tools, run the pre-step chain, dispatch a tool call — and asserts with exact
-substring checks. Twenty-six cases:
+substring checks. Thirty cases:
 
 | Case | Assertion |
 |---|---|
@@ -400,13 +406,15 @@ substring checks. Twenty-six cases:
 | 6 skill catalog | the catalog message is **actually rewritten** (not merely skipped), and `source.entries` is unpolluted |
 | 7 identifier safety | `$DSH_HOME`, `__DSH_BOOT__`, `engines.dsh`, `DSH-1234` and friends survive verbatim |
 | 8 mount-order independence | the same plugins in **two different mount orders** must both be clean — the shadow scan was once aborted by its own empty shadows and leaked in only one order |
-| 5b PTC `tools:sdk` render | Renders the shadowed definition through the **real `renderToolsSdkPy()`**: prose must be clean and the `enum` data (`Literal["DSH", …]`) must survive |
-| 9 `complete: true` in either layer | In an **ancestor** layer a same-name shadow works; in **this preset's own** layer (a sibling `dsh-persona` row) re-registration must throw, so the section object is rewritten **in place**. Neither placement may leak, and a fixed placement must not warn |
+| 5b PTC `tools:sdk` render | Renders the shadowed definition through the **real `renderToolsSdk()`**: prose must be clean and the `enum` data (`"DSH" \| "DeepSeek Harness"`) must survive |
+| 9 `complete: true` in either layer | In an **ancestor** layer a tracked same-name twin shadows it; in **this preset's own** layer (a sibling `dsh-persona` row) the section object is rewritten **in place**. Neither placement may leak, and a fixed placement must not warn |
 | 10 Readable wording | Sentence-initial substitution is capitalised, mid-sentence stays lowercase, CJK context gets **no** English article, and identifiers are byte-identical |
 | 24 tool result `value` | A real `ctx.tools.execute()` dispatch of a `read`-shaped tool: `lines[].text` scrubbed in the **`value`** (what PTC sees) *and* in the re-rendered `content`, decision carries `value` and **not** `content`, `path`/`offset`/`number` byte-identical, a `/sdcard/DSH/notes.md` **and** a `/sdcard/DeepSeek Harness notes/` segment untouched (only the shape test saves the second), no `(the agentic coding environment)` double-parenthesis, a clean result left identity-equal, a failing result's ENOENT message verbatim, a `parent`-bearing (PTC) sub-call raw, and a synthetic `isError` result never given a `value` |
 | 25 another listener's decision | An inner listener that already chose `content` (or `value`) must win: no `cannot replace both value and content` throw, and neither field is overwritten |
 | 26 pre-mount context | A **function** provider registered **before** our row mounts, with no `system-prompt/change` event and no agent, must still come out clean after `refreshContext()`. This is the only assertion protecting the mount-time `rescanContexts()` call — deleting it kills this case alone, because the agent layer and the change listener already cover everything else |
 | 27 shadow ownership | The agent-layer shadow must live in the **agent's own scope**. Registered on the preset instead, it keeps occupying that layer's name after the agent is torn down, and the next sibling row declaring the same name fails to mount with `already registered in this scope` — invisible in any assembled text, so the assertion is on the **mount outcome** |
+| 28 clones vs official declarations | Both patches are compared row-by-row with the installed engine's official `standard`/`ptc` plugins arrays: apart from the header/metadata/`env-identity`, the arrays must be identical and every plugin package name must resolve in the installation |
+| 29 complete-section twin lifecycle | When an ancestor `complete: true` section is replaced with new text the twin follows and stays clean; when the source is disposed the twin is collected so a removed complete prompt cannot outlive it |
 
 It runs from any directory (it locates the dsh installation itself and imports
 by absolute path, because ESM does not honor `NODE_PATH` and this filesystem
@@ -573,12 +581,56 @@ diff -u <shipped>/standard.patch.yml presets-standard.patch.yml
 
 The diff must be exactly the header, the row id, the metadata block, the
 `env-identity` row, and whatever the shipped presets themselves changed.
-`0.2.2-rc.1` → `rc.3` added three: `customSkillDirs` on `skill-filesystem`
-(it mounts `dsh-agent-preset/skills/dsh-doc`), `interrupt: false` on
-`tool-subagent-control`, and a `tool-office` row. Regeneration absorbs them by
-construction — which is the point of cloning rather than hand-maintaining.
+`0.3.0-rc.2` changed: `tool-fs` lost `applyPatch: false`, the standard
+preset gained `tool-cordis`, `tool-office` became `tool-document`, PTC's
+`skill-filesystem` regained `customSkillDirs`, `tool-executor-ptc` became
+`tool-registry-ptc`, and the plugin-manager disabled expression moved to the
+official one. Regeneration absorbs them by construction — which is the point
+of cloning rather than hand-maintaining; **case 28** of `verify.mjs` also
+compares both files row by row against the **installed** official declarations
+and resolves every plugin package, so do not rely on eyeballing a diff.
 
 ### Changelog
+
+**2026-12-19 — 1.4.0: DSH `0.3.0-rc.2` compatibility (root tool registries + section registration arrays).**
+
+After the app upgraded to `0.3.0-rc.2`, the 1.3.0 preset clones referenced
+packages that no longer exist (`@deepseek-ai/dsh-tool-office`,
+`@deepseek-ai/dsh-tool-executor-ptc`, …), and the plugin called
+`tools.view()` / `executable()` / `resolve()` / `schemas()` /
+`definitions()`, all removed from the new engine — new sessions could not
+compose the presets or leaked brand text.
+
+This round:
+
+- Both preset clones were regenerated from the **installed** `0.3.0-rc.2`
+  declarations, absorbing: `tool-fs` losing its `applyPatch: false`
+  (`apply_patch` now follows `edit`), the standard preset gaining
+  `tool-cordis`, `tool-office` → `tool-document`, PTC's
+  `skill-filesystem` regaining `customSkillDirs`, `tool-executor-ptc` →
+  `tool-registry-ptc`, and the plugin-manager disabled expression matching
+  the official one. `gen-presets.mjs` no longer hard-codes the shipped
+  `order` (PTC is 3 in 0.3, not 2).
+- `systemPrompt.sections` is now `Map<name, SectionRegistration[]>` in 0.3:
+  own-layer detection, complete-section resolution, and the `complete: true`
+  shadow all read registration arrays; an ancestor complete-section twin now
+  follows source replacement and is collected when its source disappears, so
+  a removed complete prompt cannot outlive it. The old map shape keeps a
+  compatibility branch.
+- Tool executors became root registries in 0.3 (a PTC root exposes only
+  `run_code`), and `tools.view()` is gone: a new path enumerates scoped
+  tool visibility from `tools.layers` (with old `view()` as fallback),
+  `tools.register()` no longer takes `{ when }`, and `tools/post-execute`
+  prefers `exec.definition` (while `exec.parent` is now an object and the
+  definedness guard still holds).
+- `verify.mjs` grew to **30 cases**: case 28 compares both clones row by row
+  with the installed official declarations and resolves every plugin package;
+  case 29 covers the complete-section twin's replacement/disposal lifecycle.
+  `probe-restrict.mjs` and `probe-robust.mjs` migrated to the new package
+  names and registry API.
+- Measured on this machine: `node verify.mjs` (30/30 PASS) and both probes
+  pass; mutation tests were rerun against the installed `0.3.0-rc.2`.
+  Version bumped to `1.4.0`.
 
 **2026-12-12 — 1.3.0: tool results, compound parentheses, and paths as data.**
 
