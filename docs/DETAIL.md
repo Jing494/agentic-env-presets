@@ -7,6 +7,12 @@ exactly as they are, and change only one thing: the system prompt describes a pl
 Pick `标准模式（中性环境）` (`standard-env`) or `PTC 模式（中性环境）` (`ptc-env`) when
 creating a new session. Existing sessions keep the preset they started with.
 
+Why bother? The brand text is not neutral: it primes the model with
+assumptions about its environment, leaks into answers, and turns the
+environment into an uncontrolled variable when you benchmark or compare.
+These presets remove that variable — and keep your setup from announcing
+what runs underneath when you share it.
+
 ## Install
 
 Pick one of these — no build step, no native dependency, no install script.

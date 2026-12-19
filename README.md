@@ -20,6 +20,34 @@ message** injected every step. Those four kinds of text belong to four
 different subsystems, which is why the plugin has seven layers instead of one —
 see [How the trick works](#how-the-trick-works).
 
+## Why
+
+The shipped presets tell the model it is running inside DeepSeek Harness —
+and not only in the system prompt. The brand name also sits in the runtime
+context, in tool descriptions, and in the skill catalog injected every step:
+six places in all (see [How the trick works](#how-the-trick-works)).
+
+That text is not neutral. It primes the model with assumptions about its
+environment, it leaks into answers, and when you benchmark models or compare
+harnesses, the environment itself becomes an uncontrolled variable. It also
+tells anyone you share your setup with exactly what you run underneath.
+
+This bundle is deliberately conservative: it clones the Standard and PTC
+presets **exactly** — tools, plan mode, compaction, delegation, subagents,
+prompt caching, every config value — and changes only what the model reads
+about where it is. Pick `标准模式（中性环境）` or `PTC 模式（中性环境）` when
+creating a session; they sit next to the shipped presets, and existing
+sessions are untouched.
+
+Use it when:
+
+- **Benchmarking or comparing** — the environment stops being a variable, so
+  results reflect the model, not the branding around it.
+- **Day to day** — the model stops introducing its own origin and acting on
+  brand-specific assumptions.
+- **Sharing your setup** — presets you hand to other people do not reveal
+  the harness underneath.
+
 ## Install
 
 Requires a DSH whose prompt API matches this bundle — the rewriter keeps
